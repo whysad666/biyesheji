@@ -1,0 +1,78 @@
+imu_freq    : 200
+nav_pub_rate: 10
+precisionEchoEpoch: 10
+ca_timelength  : 30          # L3 MEMS + 156-3 range：记录使用 30 s 对准
+# 回放偏移：rosbag play --start 500 <bag>（与历史 G1 基线一致；nav 首行约 bag+530 s）
+gnss_timelength: 200         # 前 200 s 使用 GNSS，之后 GNSS 关闭，留 UWB/INS
+calc_timelength: 1600        # 覆盖 L3 包全程（约 1565 s）
+
+is_gnss_using: true
+is_baro_using: false
+is_baro_using_kf: true
+is_range_using: true
+is_mag_yaw_using: false
+is_initial_yaw_override: true
+initial_yaw_deg: -135.4
+
+range_id_1_3: [1,2,3]
+range_id_4_6: [4,5,6]
+range_id_7_9: [7,8,9]
+range_id_10_12: [10,11,12]
+anchor_id_1_3: [43,45,103]
+
+zupt_timelength: 80
+omega_threshold: 1
+velstd: [0.2,0.2,0.2]
+baro_std: 5
+range_std: [5,40,-1]
+gnss_pos_std: [1.5,1.5,2.5]
+
+topic:
+  imu: "/zh_origin"
+  mag: "/mag_origin"
+  gnss_origin: "/gnss_origin"
+  gnss_pv: "unuse"
+  baro: "baro"
+  range: "/range"
+  gi_nav: "gi_nav"
+
+calib:
+  k_g:
+    r1: [1, 0, 0]
+    r2: [0, 1, 0]
+    r3: [0, 0, 1]
+  b_g: [0, 0, 0]
+  k_a:
+    r1: [1, 0, 0]
+    r2: [0, 1, 0]
+    r3: [0, 0, 1]
+  b_a: [0, 0, 0]
+
+initstate:
+  euler: [-1,-1,-1]
+  velocity: [-1,-1,-1]
+  position: [-1,-1,-1]
+  imu_error:
+    gyro_bias: [0,0,0]
+    accl_bias: [0,0,0]
+    gyro_scale: [0,0,0]
+    accl_scale: [0,0,0]
+
+initstd:
+  euler: [3,3,20]
+  velocity: [2,2,2]
+  position: [5,5,5]
+  imu_error:
+    gyro_bias: [1,1,1]
+    accl_bias: [500,500,500]
+    gyro_scale: [150,150,150]
+    accl_scale: [200,200,200]
+
+prop_noise:
+  gyr_arw: [4.259289615536407, 4.785013206703909, 3.152430972378213]
+  acc_vrw: [627.7541205223072, 595.3616870257509, 725.499055519942]
+  bias_gyr_rw: [5,5,5]
+  bias_acc_rw: [200,200,200]
+  scale_gyr_rw: [150,150,150]
+  scale_acc_rw: [150,150,150]
+  corr_time: 3600
