@@ -1,0 +1,12 @@
+<launch>
+    <arg name="node_name" default="FIX2" />
+    <arg name="dump_root" default="/home/whysad/实验数据处理/nav_outputs/uwb_comp_baseline/" />
+
+    <node pkg="kfnav_gi" type="kfnav_gi_node" name="$(arg node_name)" output="screen">
+        <rosparam command="load" file="$(find kfnav_gi)/config/gi_config_baseline_0614_3.yaml" />
+        <param name="config_path" value="$(find kfnav_gi)/config/rlg_gnss.yaml" />
+        <param name="param_file" value="$(find kfnav_gi)/config/gi_config_baseline_0614_3.yaml" />
+        <param name="dump_root" value="$(arg dump_root)" />
+        <param name="redirect_from_file" value="0" />
+    </node>
+</launch>
