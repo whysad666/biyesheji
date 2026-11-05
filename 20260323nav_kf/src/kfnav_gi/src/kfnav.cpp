@@ -607,7 +607,9 @@ void KfNav::gnss_ins_thread()
         printf("###Wait for GNSS data ready to calculate the initial position...\n");
         while (gnss_origin_buf.empty() || gnss_origin_buf.back().time < ca_end_time)
         {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            // 10 ms 粒度：减少 CA 与主循环之间的数据积压，
+            // 让 nav 起点由 ca_end_time 决定，而不是墙钟。
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         while (!gnss_origin_buf.empty() && gnss_origin_buf.front().time < align_start_time)
         {
@@ -706,17 +708,18 @@ void KfNav::gnss_ins_thread()
     std::cout << "local radiusMeridian: " << radiusMeridian << std::endl;
     std::cout << "local radiusLatiCircle: " << radiusLatiCircle << std::endl;
     imuvec.clear();
-    //清空 main_imu_buf 中的所有元素
-    //通过获取当前大小然后弹出相应数量的元素来模拟清空操作
-    size_t current_size_imu = main_imu_buf.size();
-    for (size_t i = 0; i < current_size_imu; ++i) {
-        main_imu_buf.pop();
-    }
-    size_t current_size_gnss = gnss_origin_buf.size();
-    for (size_t i = 0; i < current_size_gnss; ++i) {
-            gnss_origin_buf.pop();
-    }
-    //main_imu_buf.clear();
+    // 按时间裁剪到 CA 窗口结束，而不是清空当前所有积压：
+    // 原实现的清除量取决于墙钟，导致每次运行的 nav 起点漂移。
+    auto trim_to_ca_end = [t_end = ca_end_time](auto &buf) {
+        while (!buf.empty() && buf.front().time <= t_end) {
+            buf.pop();
+        }
+    };
+    trim_to_ca_end(main_imu_buf);
+    trim_to_ca_end(gnss_origin_buf);
+    trim_to_ca_end(range_buf);
+    trim_to_ca_end(mag_buf);
+    trim_to_ca_end(baro_buf);
     bool is_updating = true;
     bool is_gnss_update = true;
     bool is_baro_using = pload->is_baro_using;
