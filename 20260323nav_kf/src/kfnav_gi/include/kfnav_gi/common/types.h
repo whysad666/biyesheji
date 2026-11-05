@@ -23,6 +23,8 @@
 #ifndef TYPES_H
 #define TYPES_H
 
+#include <cstdint>
+
 #include <Eigen/Geometry>
 
 using Eigen::Matrix3d;
@@ -66,6 +68,7 @@ struct rangeAnchorData
     Eigen::Matrix<double, 3, 1> position; // 基站的坐标
     double range;       // 无人机与基站的距离
     double time;      // 基站数据的时间戳
+    uint64_t time_ns = 0; // 该帧 UWB 时间戳（ns，与 IMU 时间同源）
 
     // 打印基站数据
     friend std::ostream& operator<<(std::ostream& os, const rangeAnchorData& anchor) {
@@ -79,8 +82,10 @@ struct rangeAnchorData
 struct RANGE
 {
     double time = -1; // 时间戳，用于判断RANGE数据是否为空或者有效
+    uint64_t time_ns = 0; // 该帧 UWB 时间戳（ns），避免 double ns 精度/溢出问题
+    int self_id = -1; // 本机 UWB tag ID（来自配置，原始 /range 消息通常不带）
     double empty = 0; // 用于判断RANGE数据是否为空或者有效
-    std::vector<rangeAnchorData> anchors; // 包含不同基站的信息    
+    std::vector<rangeAnchorData> anchors; // 包含不同基站的信息
     // 打印range数据
     friend std::ostream& operator<<(std::ostream& os, const RANGE& RANGE) {
         os << "RANGE - time: " << RANGE.time;

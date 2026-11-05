@@ -54,6 +54,54 @@ public:
     bool is_mag_yaw_using;
     bool is_initial_yaw_override;
     double initial_yaw_deg;
+
+    // ------------------------------------------------------------------
+    // UWB 测距补偿（Phase 1：只加载参数；uwb_comp_enable=false 时行为不变）
+    // ------------------------------------------------------------------
+    bool uwb_comp_enable;
+    int uwb_self_id;                     // 本机 UWB tag ID，例如 156
+    Eigen::Vector3d uwb_lever_arm;       // IMU中心 -> UWB相位中心，body FRD，单位 m
+    std::string uwb_calib_file;          // 离线标定表 CSV；空表示不使用
+
+    double uwb_range_sigma;              // R 的 sigma，m
+    double uwb_range_gate;               // 硬门限，m
+    double uwb_range_min;                // 有效距离下限，m
+    double uwb_range_max;                // 有效距离上限，m
+
+    bool uwb_time_align_enable;          // 是否按 range 时间戳插值 PVA
+    bool uwb_dynamic_init_enable;        // 是否执行动态初始化
+    double uwb_dynamic_init_duration;    // s
+    int uwb_dynamic_init_min_samples;    // 每链路最少样本数
+    double uwb_tau_init;                 // fallback 全局 tau，s
+    double uwb_tau_sigma_max;            // 动态初始化质量门限，s
+    double uwb_init_residual_std_max;    // 动态初始化残差 std 门限，m
+    int uwb_init_cond_max;               // 动态初始化设计矩阵条件数门限
+
+    bool uwb_consistency_enable;
+    int uwb_consistency_rate_frames;     // 2-3 帧距离率检查窗口
+    double uwb_consistency_rate_sigma;   // 距离率门限倍数
+    int uwb_consistency_median_window;   // 残差中位数窗口
+    double uwb_consistency_median_sigma; // 中位数门限倍数
+
+    bool uwb_igg_enable;
+    double uwb_igg_k0;
+    double uwb_igg_k1;
+
+    bool uwb_online_bias_enable;
+    bool uwb_online_scale_enable;
+    double uwb_q_b;
+    double uwb_q_s;
+    double uwb_sigma_b0;
+    double uwb_sigma_s0;
+    double uwb_bias_clamp;
+    double uwb_scale_clamp;
+
+    int uwb_obs_min_anchors;
+    double uwb_obs_max_pos_sigma;
+    double uwb_obs_min_dpred_std;
+    int uwb_max_links;                   // 估计器链路数量安全上限
+
+    std::string uwb_debug_dir;           // 日志目录；空表示关闭
 };
 
 extern std::shared_ptr<ParamLoader> pload;

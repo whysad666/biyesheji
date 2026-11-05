@@ -86,6 +86,74 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- is_initial_yaw_override       :" << is_initial_yaw_override << std::endl;
     std::cout << " -- initial_yaw_deg               :" << initial_yaw_deg << std::endl;
 
+    // ------------------------------------------------------------------
+    // UWB 测距补偿参数（Phase 1：只加载；uwb_comp_enable=false 时行为不变）
+    // ------------------------------------------------------------------
+    uwb_comp_enable = config["uwb_comp_enable"].as<bool>(false);
+    uwb_self_id = config["uwb_self_id"].as<int>(-1);
+    uwb_lever_arm = ParamCommon::getVector3d(config["uwb_lever_arm"], Eigen::Vector3d::Zero());
+    uwb_calib_file = config["uwb_calib_file"].as<std::string>("");
+
+    // 新键缺失时回退到旧的 range_std，保证旧配置可复现。
+    uwb_range_sigma = config["uwb_range_sigma"].as<double>(range_std[0] > 0.0 ? range_std[0] : 0.5);
+    uwb_range_gate = config["uwb_range_gate"].as<double>(range_std[1] > 0.0 ? range_std[1] : 5.0);
+    uwb_range_min = config["uwb_range_min"].as<double>(1.0);
+    uwb_range_max = config["uwb_range_max"].as<double>(300.0);
+
+    uwb_time_align_enable = config["uwb_time_align_enable"].as<bool>(false);
+    uwb_dynamic_init_enable = config["uwb_dynamic_init_enable"].as<bool>(false);
+    uwb_dynamic_init_duration = config["uwb_dynamic_init_duration"].as<double>(40.0);
+    uwb_dynamic_init_min_samples = config["uwb_dynamic_init_min_samples"].as<int>(300);
+    uwb_tau_init = config["uwb_tau_init"].as<double>(0.0);
+    uwb_tau_sigma_max = config["uwb_tau_sigma_max"].as<double>(0.05);
+    uwb_init_residual_std_max = config["uwb_init_residual_std_max"].as<double>(0.5);
+    uwb_init_cond_max = config["uwb_init_cond_max"].as<int>(1000);
+
+    uwb_consistency_enable = config["uwb_consistency_enable"].as<bool>(false);
+    uwb_consistency_rate_frames = config["uwb_consistency_rate_frames"].as<int>(2);
+    uwb_consistency_rate_sigma = config["uwb_consistency_rate_sigma"].as<double>(3.0);
+    uwb_consistency_median_window = config["uwb_consistency_median_window"].as<int>(7);
+    uwb_consistency_median_sigma = config["uwb_consistency_median_sigma"].as<double>(2.0);
+
+    uwb_igg_enable = config["uwb_igg_enable"].as<bool>(false);
+    uwb_igg_k0 = config["uwb_igg_k0"].as<double>(1.5);
+    uwb_igg_k1 = config["uwb_igg_k1"].as<double>(3.0);
+
+    uwb_online_bias_enable = config["uwb_online_bias_enable"].as<bool>(false);
+    uwb_online_scale_enable = config["uwb_online_scale_enable"].as<bool>(false);
+    uwb_q_b = config["uwb_q_b"].as<double>(0.01);
+    uwb_q_s = config["uwb_q_s"].as<double>(1.0e-4);
+    uwb_sigma_b0 = config["uwb_sigma_b0"].as<double>(0.5);
+    uwb_sigma_s0 = config["uwb_sigma_s0"].as<double>(0.01);
+    uwb_bias_clamp = config["uwb_bias_clamp"].as<double>(3.0);
+    uwb_scale_clamp = config["uwb_scale_clamp"].as<double>(0.05);
+
+    uwb_obs_min_anchors = config["uwb_obs_min_anchors"].as<int>(3);
+    uwb_obs_max_pos_sigma = config["uwb_obs_max_pos_sigma"].as<double>(1.0);
+    uwb_obs_min_dpred_std = config["uwb_obs_min_dpred_std"].as<double>(2.0);
+    uwb_max_links = config["uwb_max_links"].as<int>(32);
+
+    uwb_debug_dir = config["uwb_debug_dir"].as<std::string>("");
+
+    std::cout << " -- uwb_comp_enable        :" << uwb_comp_enable << std::endl;
+    std::cout << " -- uwb_self_id            :" << uwb_self_id << std::endl;
+    std::cout << " -- uwb_lever_arm [m,FRD]  :" << uwb_lever_arm.transpose() << std::endl;
+    std::cout << " -- uwb_calib_file         :" << uwb_calib_file << std::endl;
+    std::cout << " -- uwb_range_sigma/gate   :" << uwb_range_sigma << " / " << uwb_range_gate << std::endl;
+    std::cout << " -- uwb_range_min/max      :" << uwb_range_min << " / " << uwb_range_max << std::endl;
+    std::cout << " -- uwb_time_align_enable  :" << uwb_time_align_enable << std::endl;
+    std::cout << " -- uwb_dynamic_init       :" << uwb_dynamic_init_enable
+              << " (duration " << uwb_dynamic_init_duration << " s, min_samples "
+              << uwb_dynamic_init_min_samples << ")" << std::endl;
+    std::cout << " -- uwb_consistency/igg    :" << uwb_consistency_enable << " / " << uwb_igg_enable << std::endl;
+    std::cout << " -- uwb_online_bias/scale  :" << uwb_online_bias_enable << " / " << uwb_online_scale_enable << std::endl;
+    std::cout << " -- uwb_debug_dir          :" << uwb_debug_dir << std::endl;
+
+    if (uwb_comp_enable && uwb_self_id <= 0)
+    {
+        std::cout << " [WARN] uwb_comp_enable=true but uwb_self_id is not set; calibration lookup will fall back." << std::endl;
+    }
+
 
     // 输入输出话题
     // topics

@@ -29,6 +29,54 @@ baro_std: 5 #[m]
 range_std: [5,50,-1] # 分别表示测距传感器误差（用于设置滤波权重）、测距传感器最大误差阈值（超过则不使用该时刻的测距信息）,最后一位-1无意义
 gnss_pos_std: [0.5,0.5,1] #[m]
 
+# ------------------------------------------------------------------
+# UWB 测距补偿（Phase 1 骨架；默认全部关闭，保证旧配置行为不变）
+# 杆臂 l = p_UWB - p_IMU，body FRD：+x 前、+y 右、+z 下，单位 m
+# ------------------------------------------------------------------
+uwb_comp_enable: false
+uwb_self_id: 156
+uwb_lever_arm: [0.0, 0.0, 0.0]
+uwb_calib_file: ""
+
+uwb_range_sigma: 0.5
+uwb_range_gate: 5.0
+uwb_range_min: 1.0
+uwb_range_max: 300.0
+
+uwb_time_align_enable: false
+uwb_dynamic_init_enable: false
+uwb_dynamic_init_duration: 40.0
+uwb_dynamic_init_min_samples: 300
+uwb_tau_init: 0.0
+uwb_tau_sigma_max: 0.05
+uwb_init_residual_std_max: 0.5
+uwb_init_cond_max: 1000
+
+uwb_consistency_enable: false
+uwb_consistency_rate_frames: 2
+uwb_consistency_rate_sigma: 3.0
+uwb_consistency_median_window: 7
+uwb_consistency_median_sigma: 2.0
+
+uwb_igg_enable: false
+uwb_igg_k0: 1.5
+uwb_igg_k1: 3.0
+
+uwb_online_bias_enable: false
+uwb_online_scale_enable: false
+uwb_q_b: 0.01
+uwb_q_s: 1.0e-4
+uwb_sigma_b0: 0.5
+uwb_sigma_s0: 0.01
+uwb_bias_clamp: 3.0
+uwb_scale_clamp: 0.05
+
+uwb_obs_min_anchors: 3
+uwb_obs_max_pos_sigma: 1.0
+uwb_obs_min_dpred_std: 2.0
+uwb_max_links: 32
+uwb_debug_dir: ""
+
 topic:
   imu: "/zh_origin"
   mag: "/mag_origin"

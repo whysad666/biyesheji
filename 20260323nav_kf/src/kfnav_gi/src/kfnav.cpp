@@ -456,6 +456,10 @@ void KfNav::callback_range(std::vector<double> data)
 
     RANGE message;
     message.time = data[0] * u1e9;
+    // Phase 1: 同时保存整数 ns 和 self_id，供后续时间对齐/标定查表使用。
+    // time_ns 目前只写不读，不改变旧行为。
+    message.time_ns = (message.time > 0.0) ? static_cast<uint64_t>(message.time) : 0ULL;
+    message.self_id = pload->uwb_self_id;
 
     std::vector<int> anchor_ids = {
         pload->range_id_1_3[0], pload->range_id_1_3[1], pload->range_id_1_3[2],
@@ -476,6 +480,8 @@ void KfNav::callback_range(std::vector<double> data)
                 anchor.tag = anchor_ids[j];
                 anchor.position = Eigen::Vector3d(data[i + 1], data[i + 2], data[i + 3]);
                 anchor.range = data[i + 4];
+                anchor.time = message.time;
+                anchor.time_ns = message.time_ns;
                 message.anchors.push_back(anchor);
                 flags[j] = true;
                 i += 4;
