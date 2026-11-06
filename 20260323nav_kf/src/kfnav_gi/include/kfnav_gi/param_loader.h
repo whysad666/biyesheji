@@ -67,6 +67,10 @@ public:
     double uwb_range_gate;               // 硬门限，m
     double uwb_range_min;                // 有效距离下限，m
     double uwb_range_max;                // 有效距离上限，m
+    bool uwb_gate_adaptive;              // 门限是否用 n_sigma*sqrt(S) 自适应放宽
+    double uwb_gate_nsigma;              // 自适应门限倍数
+    double uwb_gate_max;                 // 自适应门限上限，m
+    bool uwb_use_attitude_jacobian;      // 预留：杆臂姿态偏导 H(phi)
 
     bool uwb_time_align_enable;          // 是否按 range 时间戳插值 PVA
     bool uwb_dynamic_init_enable;        // 是否执行动态初始化

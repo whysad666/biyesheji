@@ -1,0 +1,54 @@
+#pragma once
+
+#include <Eigen/Dense>
+#include <cstdint>
+
+/**
+ * @brief 单条 UWB 链路的标定参数。
+ *
+ * Phase 2 先使用默认值（b=0, s=1, k=0, tau=uwb_tau_init）；
+ * Phase 3 的动态初始化和离线 CSV 会填充这些字段。
+ */
+struct RangeCalib {
+    int self_id = -1;
+    int anchor_id = -1;
+    double b_init = 0.0;   // m
+    double s_cal = 1.0;    // 无量纲
+    double k_cal = 0.0;    // m/rad（仰角项，默认关闭）
+    double sigma_b = 0.5;  // m
+    double d_min = 1.0;    // m
+    double d_max = 300.0;  // m
+};
+
+/**
+ * @brief 补偿后测距更新的配置。
+ *
+ * lever_arm_body: IMU中心 -> UWB相位中心，body FRD，单位 m。
+ * gate/sigma: 新路径使用的硬门限与量测标准差；不再复用 range_std。
+ * use_adaptive_gate: 门限取 max(gate, gate_nsigma * sqrt(S))，避免滤波器
+ *                    漂出固定门限后所有 UWB 被永久拒绝。
+ */
+struct RangeUpdateOptions {
+    Eigen::Vector3d lever_arm_body = Eigen::Vector3d::Zero();
+    double gate = 5.0;
+    double sigma = 0.5;
+    double gate_nsigma = 3.0;
+    double gate_max = 30.0;            // 自适应门限上限，防止协方差发散后无限放宽
+    bool use_adaptive_gate = true;
+    bool use_attitude_jacobian = false; // Phase 2 先不启用，预留 H(phi)
+};
+
+/**
+ * @brief 单次测距更新的调试输出，供 range_debug.csv 使用。
+ */
+struct RangeUpdateDebug {
+    double d_pred = 0.0;
+    double range_corr = 0.0;
+    double residual = 0.0;
+    double gate_used = 0.0;
+    double sigma = 0.0;
+    double u_ned[3] = {0.0, 0.0, 0.0};
+    double l_ecef[3] = {0.0, 0.0, 0.0};
+    bool accepted = false;
+    int reject_reason = 0; // 0=accepted, 1=gate, 2=geometry/invalid, 3=other
+};

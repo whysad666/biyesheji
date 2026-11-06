@@ -24,6 +24,9 @@
 
 #include <pi_engine.h>
 #include <inspv_stekf_15.h>
+#include <range_types.h>
+#include <uwb_time_align.h>
+#include <uwb_debug_logger.h>
 
 #include <datagram.h>
 #include <socket_send.h>
@@ -117,6 +120,12 @@ private:
     //range
     SemaDeque<RANGE> range_buf;
     ros::Subscriber range_sub;
+
+    // Phase 2 UWB compensation
+    UwbPvaHistory uwb_pva_history_;
+    AnchorVelocityTracker uwb_anchor_vel_;
+    UwbDebugLogger uwb_logger_;
+    bool uwb_logger_ready_ = false;
     
 
     // GNSS Origin

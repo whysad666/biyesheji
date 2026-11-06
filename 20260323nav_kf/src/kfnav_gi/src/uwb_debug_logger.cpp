@@ -51,6 +51,7 @@ void UwbDebugLogger::writeRow_(std::ofstream &stream, const std::vector<double> 
         stream << std::setprecision(12) << row[i];
     }
     stream << '\n';
+    stream.flush();
 }
 
 void UwbDebugLogger::logRange(const std::vector<double> &row) {

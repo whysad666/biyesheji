@@ -42,6 +42,10 @@ uwb_range_sigma: 0.5
 uwb_range_gate: 5.0
 uwb_range_min: 1.0
 uwb_range_max: 300.0
+uwb_gate_adaptive: true
+uwb_gate_nsigma: 3.0
+uwb_gate_max: 30.0
+uwb_use_attitude_jacobian: false
 
 uwb_time_align_enable: false
 uwb_dynamic_init_enable: false

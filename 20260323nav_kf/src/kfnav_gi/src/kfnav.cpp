@@ -3,6 +3,7 @@
 #include <kfnav.h>
 #include <param_common.h>
 #include <param_loader.h>
+#include <range_measurement_model.h>
 #include <cmath>
 #include <Eigen/Core>
 #include <numeric>
@@ -188,6 +189,18 @@ KfNav::KfNav()
                                    .count()) +
                 "nav.txt",
             0, FileSaver::TEXT);
+
+    if (pload->uwb_comp_enable && !pload->uwb_debug_dir.empty())
+    {
+        const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+        uwb_logger_ready_ = uwb_logger_.open(pload->uwb_debug_dir, "uwb_" + std::to_string(stamp));
+        if (!uwb_logger_ready_)
+        {
+            ROS_WARN("UWB debug logger disabled: cannot open directory %s", pload->uwb_debug_dir.c_str());
+        }
+    }
 
     std::thread thread_ins_pv(&KfNav::gnss_ins_thread, this);
     thread_ins_pv.detach();
@@ -756,6 +769,13 @@ void KfNav::gnss_ins_thread()
         predict_cnt++;
         imu_step++;
 
+        if (pload->uwb_comp_enable)
+        {
+            const int64_t t_ns = static_cast<int64_t>(gi_kf.timestamp());
+            uwb_pva_history_.push(t_ns, gi_kf.getPVA());
+            uwb_pva_history_.prune(t_ns, 3000000000LL);
+        }
+
         gistate = gi_kf.getNavState();
 
         if (imu_step % (pload->imudatarate / 2 / pload->nav_pub_rate) == 0)
@@ -879,10 +899,100 @@ void KfNav::gnss_ins_thread()
                 {
                     continue;
                 }
-                else
+
+                if (!pload->uwb_comp_enable)
                 {
+                    // 旧路径：保持 Phase 0/1 行为完全不变。
                     gi_kf.rangeUpdate(anchor.range, anchor.position, pload->range_std);
-                    //ROS_INFO_STREAM("range update");
+                    continue;
+                }
+
+                if (anchor.range < pload->uwb_range_min || anchor.range > pload->uwb_range_max)
+                {
+                    continue;
+                }
+
+                const int64_t t_range_ns = static_cast<int64_t>(
+                    anchor.time_ns > 0 ? anchor.time_ns : range.time_ns);
+
+                // ① 时间对齐：用 range 时刻的 PVA 计算 v_r/elev；
+                //    滤波器更新仍在当前 IMU 历元，由 tau*v_r 做一阶桥接。
+                PVA pva_use = gi_kf.getPVA();
+                if (pload->uwb_time_align_enable && t_range_ns > 0)
+                {
+                    PVA pva_interp;
+                    if (uwb_pva_history_.interp(t_range_ns, pva_interp))
+                    {
+                        pva_use = pva_interp;
+                    }
+                }
+
+                const Eigen::Vector3d anchor_rad =
+                    RangeMeasurementModel::normalizeAnchorBlh(anchor.position);
+                const Eigen::Vector3d anchor_ecef = Earth::blh2ecef(anchor_rad);
+
+                // 锚点速度（移动锚点用；静态锚点接近 0）
+                uwb_anchor_vel_.add(anchor.tag, t_range_ns, anchor_ecef);
+                Eigen::Vector3d v_anchor = Eigen::Vector3d::Zero();
+                if (!uwb_anchor_vel_.velocity(anchor.tag, t_range_ns, v_anchor))
+                {
+                    v_anchor.setZero();
+                }
+
+                RangeModelResult model_r;
+                double v_r = 0.0;
+                double elev = 0.0;
+                if (RangeMeasurementModel::predict(pva_use, anchor_rad, pload->uwb_lever_arm, model_r))
+                {
+                    const Eigen::Vector3d v_tag_ecef = Earth::cne(pva_use.pos) * pva_use.vel;
+                    v_r = model_r.u_ecef.dot(v_tag_ecef - v_anchor);
+                    elev = model_r.elev;
+                }
+
+                // ③ 标定表：Phase 2 先用默认值；Phase 3 替换为 RangeCalibTable 查表。
+                const double b_i = 0.0;
+                const double s_i = 1.0;
+                const double k_i = 0.0;
+                const double tau = pload->uwb_tau_init;
+                const double d_corr =
+                    (anchor.range - b_i - tau * v_r - k_i * elev) / s_i;
+
+                RangeUpdateOptions opt;
+                opt.lever_arm_body = pload->uwb_lever_arm;
+                opt.gate = pload->uwb_range_gate;
+                opt.sigma = pload->uwb_range_sigma;
+                opt.gate_nsigma = pload->uwb_gate_nsigma;
+                opt.gate_max = pload->uwb_gate_max;
+                opt.use_adaptive_gate = pload->uwb_gate_adaptive;
+                opt.use_attitude_jacobian = pload->uwb_use_attitude_jacobian;
+
+                RangeUpdateDebug dbg;
+                gi_kf.rangeUpdateCompensated(d_corr, anchor.position, opt, &dbg);
+
+                if (uwb_logger_ready_)
+                {
+                    const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
+                    std::vector<double> row;
+                    row.reserve(17);
+                    row.push_back(static_cast<double>(t_range_ns));
+                    row.push_back(static_cast<double>(pload->uwb_self_id));
+                    row.push_back(static_cast<double>(anchor.tag));
+                    row.push_back(anchor.range);
+                    row.push_back(dbg.d_pred);
+                    row.push_back(d_corr);
+                    row.push_back(b_i);
+                    row.push_back(s_i);
+                    row.push_back(tau);
+                    row.push_back(v_r);
+                    row.push_back(elev);
+                    row.push_back(dbg.residual);
+                    row.push_back(dbg.gate_used);
+                    row.push_back(1.0); // gamma placeholder, IGG off in Phase 2
+                    row.push_back(dbg.accepted ? 1.0 : 0.0);
+                    row.push_back(static_cast<double>(dbg.reject_reason));
+                    row.push_back(std::sqrt(pos_sigma(0) * pos_sigma(0) +
+                                             pos_sigma(1) * pos_sigma(1)));
+                    uwb_logger_.logRange(row);
                 }
             }
         }

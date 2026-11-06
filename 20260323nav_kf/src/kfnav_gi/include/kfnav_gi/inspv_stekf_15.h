@@ -5,6 +5,7 @@
 #include "common/types.h"
 
 #include "kf_gins_types.h"
+#include "range_types.h"
 
 class InsPvStekf15states {
 
@@ -43,7 +44,16 @@ public:
     //range
     void rangeUpdate(const double &range_measure, const Eigen::Vector3d &range_pos,
         const Eigen::Vector3d &range_pos_cov);
-    void batchRangeUpdate(const std::vector<rangeAnchorData> &anchors, const double &range_pos_cov); 
+    void batchRangeUpdate(const std::vector<rangeAnchorData> &anchors, const double &range_pos_cov);
+
+    // Phase 2: UWB 相位中心 + 统一量测模型 + 自适应门限。
+    // 入参 range_corr 已经完成 b/tau/s/k 预修正（Phase 2 默认 b=0, s=1, tau=0, k=0）。
+    void rangeUpdateCompensated(const double &range_corr, const Eigen::Vector3d &anchor_blh,
+        const RangeUpdateOptions &opt, RangeUpdateDebug *dbg = nullptr);
+
+    // 位置误差协方差对应的 NED 标准差（m）。
+    Eigen::Vector3d getPositionSigmaNed() const;
+
     void setAltitude(const double alti_measure);
 
     

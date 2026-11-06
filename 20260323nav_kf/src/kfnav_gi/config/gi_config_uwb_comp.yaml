@@ -35,13 +35,20 @@ uwb_self_id: 156
 uwb_lever_arm: [0.0, 0.0, 0.0]   # TODO: 填入实测值
 uwb_calib_file: ""
 
-uwb_range_sigma: 0.5
+# Phase 2 验证：sigma 先保持 5 m，门限用 5 m（自适应关闭）。
+# 新 H 不会像旧 H 那样用测量距离自动降权，40 m 门限会放进 20-30 m 野值。
+# Phase 3 标定 b/tau 后再把 sigma 收紧到 0.5 m，并重新开启带 gate_max 的自适应门限。
+uwb_range_sigma: 5.0
 uwb_range_gate: 5.0
 uwb_range_min: 1.0
 uwb_range_max: 300.0
+uwb_gate_adaptive: false
+uwb_gate_nsigma: 3.0
+uwb_gate_max: 30.0
+uwb_use_attitude_jacobian: false
 
 uwb_time_align_enable: true
-uwb_dynamic_init_enable: true
+uwb_dynamic_init_enable: false   # Phase 3 再打开
 uwb_dynamic_init_duration: 40.0
 uwb_dynamic_init_min_samples: 300
 uwb_tau_init: 0.0
@@ -49,17 +56,17 @@ uwb_tau_sigma_max: 0.05
 uwb_init_residual_std_max: 0.5
 uwb_init_cond_max: 1000
 
-uwb_consistency_enable: true
+uwb_consistency_enable: false    # Phase 4 再打开
 uwb_consistency_rate_frames: 2
 uwb_consistency_rate_sigma: 3.0
 uwb_consistency_median_window: 7
 uwb_consistency_median_sigma: 2.0
 
-uwb_igg_enable: true
+uwb_igg_enable: false            # Phase 4 再打开
 uwb_igg_k0: 1.5
 uwb_igg_k1: 3.0
 
-uwb_online_bias_enable: true
+uwb_online_bias_enable: false    # Phase 5 再打开
 uwb_online_scale_enable: false   # 第一轮先只估 δb，稳定后再开 δs
 uwb_q_b: 0.01
 uwb_q_s: 1.0e-4

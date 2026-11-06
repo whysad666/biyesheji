@@ -99,6 +99,10 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_range_gate = config["uwb_range_gate"].as<double>(range_std[1] > 0.0 ? range_std[1] : 5.0);
     uwb_range_min = config["uwb_range_min"].as<double>(1.0);
     uwb_range_max = config["uwb_range_max"].as<double>(300.0);
+    uwb_gate_adaptive = config["uwb_gate_adaptive"].as<bool>(true);
+    uwb_gate_nsigma = config["uwb_gate_nsigma"].as<double>(3.0);
+    uwb_gate_max = config["uwb_gate_max"].as<double>(30.0);
+    uwb_use_attitude_jacobian = config["uwb_use_attitude_jacobian"].as<bool>(false);
 
     uwb_time_align_enable = config["uwb_time_align_enable"].as<bool>(false);
     uwb_dynamic_init_enable = config["uwb_dynamic_init_enable"].as<bool>(false);
@@ -141,6 +145,9 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- uwb_calib_file         :" << uwb_calib_file << std::endl;
     std::cout << " -- uwb_range_sigma/gate   :" << uwb_range_sigma << " / " << uwb_range_gate << std::endl;
     std::cout << " -- uwb_range_min/max      :" << uwb_range_min << " / " << uwb_range_max << std::endl;
+    std::cout << " -- uwb_gate_adaptive      :" << uwb_gate_adaptive
+              << " (nsigma " << uwb_gate_nsigma << ", max " << uwb_gate_max << ")" << std::endl;
+    std::cout << " -- uwb_attitude_jacobian  :" << uwb_use_attitude_jacobian << std::endl;
     std::cout << " -- uwb_time_align_enable  :" << uwb_time_align_enable << std::endl;
     std::cout << " -- uwb_dynamic_init       :" << uwb_dynamic_init_enable
               << " (duration " << uwb_dynamic_init_duration << " s, min_samples "

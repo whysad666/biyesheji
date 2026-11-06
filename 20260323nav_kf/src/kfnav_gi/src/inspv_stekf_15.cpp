@@ -1,8 +1,11 @@
 #include "common/earth.h"
 #include "common/rotation.h"
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "imu_common.h"
+#include "range_measurement_model.h"
 #include "inscalc.h"
 #include <inspv_stekf_15.h>
 #include <unsupported/Eigen/MatrixFunctions>
@@ -325,6 +328,106 @@ void InsPvStekf15states::rangeUpdate(const double &range_measure, const Eigen::V
     // feedback error state to navigation state
     stateFeedback();
     }
+}
+
+void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
+                                                const Eigen::Vector3d &anchor_blh,
+                                                const RangeUpdateOptions &opt,
+                                                RangeUpdateDebug *dbg) {
+    if (dbg != nullptr) {
+        *dbg = RangeUpdateDebug();
+        dbg->range_corr = range_corr;
+        dbg->sigma = opt.sigma;
+    }
+
+    if (!std::isfinite(range_corr) || range_corr <= 0.0) {
+        if (dbg != nullptr) {
+            dbg->reject_reason = 2;
+        }
+        return;
+    }
+
+    const Eigen::Vector3d anchor_rad = RangeMeasurementModel::normalizeAnchorBlh(anchor_blh);
+    RangeModelResult model;
+    if (!RangeMeasurementModel::predict(pvacur_, anchor_rad, opt.lever_arm_body, model)) {
+        if (dbg != nullptr) {
+            dbg->reject_reason = 2;
+        }
+        return;
+    }
+
+    Eigen::MatrixXd H = Eigen::MatrixXd::Zero(1, StateDim);
+    if (!RangeMeasurementModel::buildPositionJacobian(pvacur_, model, H, P_ID)) {
+        if (dbg != nullptr) {
+            dbg->reject_reason = 2;
+        }
+        return;
+    }
+
+    // Phase 2 暂不启用 H(phi)；杆臂对姿态的偏导留到有限差分验证后再打开。
+    // if (opt.use_attitude_jacobian) { ... }
+
+    const double Z = model.d_pred - range_corr;
+    const double R = opt.sigma * opt.sigma;
+
+    // 自适应门限：固定门限在滤波器漂出后会永久拒绝 UWB；
+    // 用 max(gate, n_sigma * sqrt(H P H^T + R)) 给滤波器一个恢复窗口。
+    double gate_used = opt.gate;
+    if (opt.use_adaptive_gate) {
+        const Eigen::MatrixXd S = H * Cov_ * H.transpose();
+        const double s = S(0, 0) + R;
+        if (std::isfinite(s) && s > 0.0) {
+            double adaptive = opt.gate_nsigma * std::sqrt(s);
+            if (opt.gate_max > 0.0) {
+                adaptive = std::min(adaptive, opt.gate_max);
+            }
+            gate_used = std::max(opt.gate, adaptive);
+        }
+    }
+
+    if (dbg != nullptr) {
+        dbg->d_pred = model.d_pred;
+        dbg->residual = Z;
+        dbg->gate_used = gate_used;
+        for (int i = 0; i < 3; ++i) {
+            dbg->u_ned[i] = model.u_ned(i);
+            dbg->l_ecef[i] = model.l_ecef(i);
+        }
+    }
+
+    if (std::fabs(Z) > gate_used) {
+        if (dbg != nullptr) {
+            dbg->accepted = false;
+            dbg->reject_reason = 1;
+        }
+        return;
+    }
+
+    Eigen::MatrixXd Zmat(1, 1);
+    Zmat(0, 0) = Z;
+    Eigen::MatrixXd Rmat(1, 1);
+    Rmat(0, 0) = R;
+
+    EKFUpdate(Zmat, H, Rmat);
+    checkCov();
+    stateFeedback();
+
+    if (dbg != nullptr) {
+        dbg->accepted = true;
+        dbg->reject_reason = 0;
+    }
+}
+
+Eigen::Vector3d InsPvStekf15states::getPositionSigmaNed() const {
+    const Eigen::Matrix3d P_blh = Cov_.block<3, 3>(P_ID, P_ID);
+    const Eigen::Matrix3d DR = Earth::DR(pvacur_.pos);
+    const Eigen::Matrix3d P_ned = DR * P_blh * DR.transpose();
+
+    Eigen::Vector3d sigma;
+    for (int i = 0; i < 3; ++i) {
+        sigma(i) = std::sqrt(std::max(0.0, P_ned(i, i)));
+    }
+    return sigma;
 }
 
 // 批量测距更新
