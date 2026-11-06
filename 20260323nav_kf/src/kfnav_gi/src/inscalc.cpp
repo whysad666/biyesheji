@@ -1,6 +1,9 @@
 #include "common/earth.h"
 #include "common/rotation.h"
 
+#include <cmath>
+#include <iostream>
+
 #include "inscalc.h"
 
 void INSCalc::calc(PVA &pvacur, const IMU &imu1, const IMU &imu2, const double sampt0, const INSMode mode) {
@@ -21,9 +24,11 @@ void INSCalc::calc(PVA &pvacur, const IMU &imu1, const IMU &imu2, const double s
     // std::cout << std::scientific << std::setprecision(15) << "winn: " << win_n.transpose() << std::endl;
     // std::cout << std::scientific << std::setprecision(15) << "winb: " << winb.transpose() << std::endl;
 
-    auto ang1 = imu1.dtheta - winb * sampt0;
-    auto ang2 = imu2.dtheta - winb * sampt0;
-    auto angle = ang1 + ang2;
+    // 显式求值：这些量随后被多次用于表达式模板，auto 延迟求值在 -O3 下
+    // 曾出现异常姿态增量（2/3 rad 常量），改为具体 Vector3d 存储。
+    const Eigen::Vector3d ang1 = (imu1.dtheta - winb * sampt0).eval();
+    const Eigen::Vector3d ang2 = (imu2.dtheta - winb * sampt0).eval();
+    const Eigen::Vector3d angle = ang1 + ang2;
 
     // b系比力积分项
     // velocity increment due to the specific force
@@ -130,9 +135,24 @@ void INSCalc::calc(PVA &pvacur, const IMU &imu1, const IMU &imu2, const double s
         pvacur.att.qbn = qnn * pvacur.att.qbn * qbb;
     } else {
         // fine
-        auto rv = angle + 2.0 / 3.0 * ang1.cross(ang2);
+        const Eigen::Vector3d rv = angle + 2.0 / 3.0 * ang1.cross(ang2);
         // std::cout << std::scientific << std::setprecision(15) << "rotvec: " << rv.transpose() << std::endl;
         // fine
+        // KFATT: 单历元姿态增量异常诊断（正常机动 <5°/步；>5° 视为异常）。
+        if (rv.norm() > 5.0 * M_PI / 180.0)
+        {
+            std::cerr << "[KFATT] t=" << imu2.time
+                      << " |rv|_deg=" << rv.norm() * (180.0 / M_PI)
+                      << " sampt0=" << sampt0
+                      << " qnorm=" << pvacur.att.qbn.norm()
+                      << " dth=" << imu1.dtheta.norm() << "," << imu2.dtheta.norm()
+                      << " |winb|=" << winb.norm()
+                      << " |wen_n|=" << wen_n.norm()
+                      << " |vel|=" << pvacur.vel.norm()
+                      << " pos=" << pvacur.pos.transpose()
+                      << " ang1=" << ang1.transpose()
+                      << std::endl;
+        }
         Eigen::Quaterniond dq = Rotation::rotvec2quaternion(rv);
         pvacur.att.qbn = pvacur.att.qbn * dq;
     }

@@ -2,6 +2,7 @@
 #include "common/rotation.h"
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <vector>
 
 #include "imu_common.h"
@@ -368,34 +369,67 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     // if (opt.use_attitude_jacobian) { ... }
 
     const double Z = model.d_pred - range_corr;
-    const double R = opt.sigma * opt.sigma;
+    const double pre_weight = std::max(0.05, std::min(1.0, opt.pre_weight));
+    const double sigma_eff = opt.sigma / std::sqrt(pre_weight);
+    const double R = sigma_eff * sigma_eff;
+
+    // 新息方差只算一次：自适应门限和 IGG 都复用它。
+    const Eigen::MatrixXd S = H * Cov_ * H.transpose();
+    const double s = S(0, 0) + R;
 
     // 自适应门限：固定门限在滤波器漂出后会永久拒绝 UWB；
     // 用 max(gate, n_sigma * sqrt(H P H^T + R)) 给滤波器一个恢复窗口。
     double gate_used = opt.gate;
-    if (opt.use_adaptive_gate) {
-        const Eigen::MatrixXd S = H * Cov_ * H.transpose();
-        const double s = S(0, 0) + R;
-        if (std::isfinite(s) && s > 0.0) {
-            double adaptive = opt.gate_nsigma * std::sqrt(s);
-            if (opt.gate_max > 0.0) {
-                adaptive = std::min(adaptive, opt.gate_max);
-            }
-            gate_used = std::max(opt.gate, adaptive);
+    if (opt.use_adaptive_gate && std::isfinite(s) && s > 0.0) {
+        double adaptive = opt.gate_nsigma * std::sqrt(s);
+        if (opt.gate_max > 0.0) {
+            adaptive = std::min(adaptive, opt.gate_max);
         }
+        gate_used = std::max(opt.gate, adaptive);
     }
 
     if (dbg != nullptr) {
         dbg->d_pred = model.d_pred;
         dbg->residual = Z;
         dbg->gate_used = gate_used;
+        dbg->sigma = sigma_eff;
         for (int i = 0; i < 3; ++i) {
             dbg->u_ned[i] = model.u_ned(i);
             dbg->l_ecef[i] = model.l_ecef(i);
         }
     }
 
+    // 安全门限只挡 gross outlier；其余进入 IGG 软降权。
     if (std::fabs(Z) > gate_used) {
+        if (dbg != nullptr) {
+            dbg->accepted = false;
+            dbg->reject_reason = 1;
+        }
+        return;
+    }
+
+    double gamma = 1.0;
+    double R_eff = R;
+    if (opt.use_igg && std::isfinite(s) && s > 0.0) {
+        const double v = std::fabs(Z) / std::sqrt(s);
+        if (v <= opt.igg_k0) {
+            gamma = 1.0;
+        } else if (v < opt.igg_k1) {
+            const double denom = std::max(1e-9, opt.igg_k1 - opt.igg_k0);
+            gamma = (opt.igg_k0 / v) * std::pow((opt.igg_k1 - v) / denom, 2.0);
+            gamma = std::min(1.0, std::max(1e-6, gamma));
+        } else {
+            gamma = 1e12;
+        }
+        R_eff = gamma * R;
+    }
+
+    if (dbg != nullptr) {
+        dbg->gamma = gamma;
+    }
+
+    // IGG 判定为 gross outlier：等效剔除，不进入更新。
+    if (gamma >= 1e6) {
         if (dbg != nullptr) {
             dbg->accepted = false;
             dbg->reject_reason = 1;
@@ -406,7 +440,7 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     Eigen::MatrixXd Zmat(1, 1);
     Zmat(0, 0) = Z;
     Eigen::MatrixXd Rmat(1, 1);
-    Rmat(0, 0) = R;
+    Rmat(0, 0) = R_eff;
 
     EKFUpdate(Zmat, H, Rmat);
     checkCov();
@@ -788,6 +822,23 @@ void InsPvStekf15states::EKFUpdate(const Eigen::MatrixXd &dz, const Eigen::Matri
 
 void InsPvStekf15states::stateFeedback()
 {
+
+    // 单次更新的姿态修正异常诊断（正常更新 <0.1°；>5° 说明协方差/新息异常）。
+    {
+        const double phi_norm = dx_.block<3, 1>(PHI_ID, 0).norm();
+        if (phi_norm > 5.0 * M_PI / 180.0)
+        {
+            std::cerr << "[KFJUMP] t=" << timestamp_
+                      << " dxphi_deg=" << (dx_.block<3, 1>(PHI_ID, 0) * (180.0 / M_PI)).transpose()
+                      << " dxv=" << dx_.block<3, 1>(V_ID, 0).transpose()
+                      << " Pmax=" << Cov_.cwiseAbs().maxCoeff()
+                      << " |P_vphi|=" << Cov_.block<3, 3>(V_ID, PHI_ID).norm()
+                      << " |P_pphi|=" << Cov_.block<3, 3>(P_ID, PHI_ID).norm()
+                      << " |P_phiphi|=" << Cov_.block<3, 3>(PHI_ID, PHI_ID).norm()
+                      << " qnorm=" << pvacur_.att.qbn.norm()
+                      << std::endl;
+        }
+    }
 
     // 速度误差反馈
     // velocity error feedback

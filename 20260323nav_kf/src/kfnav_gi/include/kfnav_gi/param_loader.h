@@ -64,7 +64,8 @@ public:
     std::string uwb_calib_file;          // 离线标定表 CSV；空表示不使用
 
     double uwb_range_sigma;              // R 的 sigma，m
-    double uwb_range_gate;               // 硬门限，m
+    double uwb_range_gate;               // RUN 安全门限，m
+    double uwb_init_gate;                // 动态初始化中位数门限，m
     double uwb_range_min;                // 有效距离下限，m
     double uwb_range_max;                // 有效距离上限，m
     bool uwb_gate_adaptive;              // 门限是否用 n_sigma*sqrt(S) 自适应放宽
@@ -74,18 +75,22 @@ public:
 
     bool uwb_time_align_enable;          // 是否按 range 时间戳插值 PVA
     bool uwb_dynamic_init_enable;        // 是否执行动态初始化
+    double uwb_dynamic_init_start_offset; // CA 结束后延迟多少秒开始收集
     double uwb_dynamic_init_duration;    // s
     int uwb_dynamic_init_min_samples;    // 每链路最少样本数
     double uwb_tau_init;                 // fallback 全局 tau，s
     double uwb_tau_sigma_max;            // 动态初始化质量门限，s
     double uwb_init_residual_std_max;    // 动态初始化残差 std 门限，m
     int uwb_init_cond_max;               // 动态初始化设计矩阵条件数门限
+    double uwb_init_half_tau_max;        // 前后半段 tau 差异门限，s
+    double uwb_init_min_vr_std;          // 半段 v_r 激励下限；低于此值时跳过 half-split
 
     bool uwb_consistency_enable;
     int uwb_consistency_rate_frames;     // 2-3 帧距离率检查窗口
     double uwb_consistency_rate_sigma;   // 距离率门限倍数
     int uwb_consistency_median_window;   // 残差中位数窗口
     double uwb_consistency_median_sigma; // 中位数门限倍数
+    double uwb_consistency_bias_weight;  // 持续偏差时的先验权重
 
     bool uwb_igg_enable;
     double uwb_igg_k0;

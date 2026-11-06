@@ -97,6 +97,7 @@ bool ParamLoader::load(const std::string &filename) {
     // 新键缺失时回退到旧的 range_std，保证旧配置可复现。
     uwb_range_sigma = config["uwb_range_sigma"].as<double>(range_std[0] > 0.0 ? range_std[0] : 0.5);
     uwb_range_gate = config["uwb_range_gate"].as<double>(range_std[1] > 0.0 ? range_std[1] : 5.0);
+    uwb_init_gate = config["uwb_init_gate"].as<double>(5.0);
     uwb_range_min = config["uwb_range_min"].as<double>(1.0);
     uwb_range_max = config["uwb_range_max"].as<double>(300.0);
     uwb_gate_adaptive = config["uwb_gate_adaptive"].as<bool>(true);
@@ -106,18 +107,22 @@ bool ParamLoader::load(const std::string &filename) {
 
     uwb_time_align_enable = config["uwb_time_align_enable"].as<bool>(false);
     uwb_dynamic_init_enable = config["uwb_dynamic_init_enable"].as<bool>(false);
+    uwb_dynamic_init_start_offset = config["uwb_dynamic_init_start_offset"].as<double>(0.0);
     uwb_dynamic_init_duration = config["uwb_dynamic_init_duration"].as<double>(40.0);
     uwb_dynamic_init_min_samples = config["uwb_dynamic_init_min_samples"].as<int>(300);
     uwb_tau_init = config["uwb_tau_init"].as<double>(0.0);
     uwb_tau_sigma_max = config["uwb_tau_sigma_max"].as<double>(0.05);
     uwb_init_residual_std_max = config["uwb_init_residual_std_max"].as<double>(0.5);
     uwb_init_cond_max = config["uwb_init_cond_max"].as<int>(1000);
+    uwb_init_half_tau_max = config["uwb_init_half_tau_max"].as<double>(0.02);
+    uwb_init_min_vr_std = config["uwb_init_min_vr_std"].as<double>(0.5);
 
     uwb_consistency_enable = config["uwb_consistency_enable"].as<bool>(false);
     uwb_consistency_rate_frames = config["uwb_consistency_rate_frames"].as<int>(2);
     uwb_consistency_rate_sigma = config["uwb_consistency_rate_sigma"].as<double>(3.0);
     uwb_consistency_median_window = config["uwb_consistency_median_window"].as<int>(7);
     uwb_consistency_median_sigma = config["uwb_consistency_median_sigma"].as<double>(2.0);
+    uwb_consistency_bias_weight = config["uwb_consistency_bias_weight"].as<double>(0.5);
 
     uwb_igg_enable = config["uwb_igg_enable"].as<bool>(false);
     uwb_igg_k0 = config["uwb_igg_k0"].as<double>(1.5);
@@ -144,15 +149,20 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- uwb_lever_arm [m,FRD]  :" << uwb_lever_arm.transpose() << std::endl;
     std::cout << " -- uwb_calib_file         :" << uwb_calib_file << std::endl;
     std::cout << " -- uwb_range_sigma/gate   :" << uwb_range_sigma << " / " << uwb_range_gate << std::endl;
+    std::cout << " -- uwb_init_gate          :" << uwb_init_gate << std::endl;
     std::cout << " -- uwb_range_min/max      :" << uwb_range_min << " / " << uwb_range_max << std::endl;
     std::cout << " -- uwb_gate_adaptive      :" << uwb_gate_adaptive
               << " (nsigma " << uwb_gate_nsigma << ", max " << uwb_gate_max << ")" << std::endl;
     std::cout << " -- uwb_attitude_jacobian  :" << uwb_use_attitude_jacobian << std::endl;
     std::cout << " -- uwb_time_align_enable  :" << uwb_time_align_enable << std::endl;
     std::cout << " -- uwb_dynamic_init       :" << uwb_dynamic_init_enable
-              << " (duration " << uwb_dynamic_init_duration << " s, min_samples "
-              << uwb_dynamic_init_min_samples << ")" << std::endl;
-    std::cout << " -- uwb_consistency/igg    :" << uwb_consistency_enable << " / " << uwb_igg_enable << std::endl;
+              << " (offset " << uwb_dynamic_init_start_offset
+              << " s, duration " << uwb_dynamic_init_duration << " s, min_samples "
+              << uwb_dynamic_init_min_samples << ", half_tau_max "
+              << uwb_init_half_tau_max << ", min_vr_std " << uwb_init_min_vr_std
+              << ")" << std::endl;
+    std::cout << " -- uwb_consistency/igg    :" << uwb_consistency_enable << " / " << uwb_igg_enable
+              << " (bias_weight " << uwb_consistency_bias_weight << ")" << std::endl;
     std::cout << " -- uwb_online_bias/scale  :" << uwb_online_bias_enable << " / " << uwb_online_scale_enable << std::endl;
     std::cout << " -- uwb_debug_dir          :" << uwb_debug_dir << std::endl;
 

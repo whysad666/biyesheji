@@ -40,6 +40,7 @@ uwb_calib_file: ""
 
 uwb_range_sigma: 0.5
 uwb_range_gate: 5.0
+uwb_init_gate: 5.0
 uwb_range_min: 1.0
 uwb_range_max: 300.0
 uwb_gate_adaptive: true
@@ -49,18 +50,22 @@ uwb_use_attitude_jacobian: false
 
 uwb_time_align_enable: false
 uwb_dynamic_init_enable: false
+uwb_dynamic_init_start_offset: 0.0
 uwb_dynamic_init_duration: 40.0
 uwb_dynamic_init_min_samples: 300
 uwb_tau_init: 0.0
 uwb_tau_sigma_max: 0.05
 uwb_init_residual_std_max: 0.5
 uwb_init_cond_max: 1000
+uwb_init_half_tau_max: 0.02
+uwb_init_min_vr_std: 0.5
 
 uwb_consistency_enable: false
 uwb_consistency_rate_frames: 2
 uwb_consistency_rate_sigma: 3.0
 uwb_consistency_median_window: 7
 uwb_consistency_median_sigma: 2.0
+uwb_consistency_bias_weight: 0.5
 
 uwb_igg_enable: false
 uwb_igg_k0: 1.5

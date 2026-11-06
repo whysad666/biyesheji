@@ -36,6 +36,14 @@ struct RangeUpdateOptions {
     double gate_max = 30.0;            // 自适应门限上限，防止协方差发散后无限放宽
     bool use_adaptive_gate = true;
     bool use_attitude_jacobian = false; // Phase 2 先不启用，预留 H(phi)
+
+    // IGG-III 软降权：R_eff = gamma * R
+    bool use_igg = false;
+    double igg_k0 = 1.5;
+    double igg_k1 = 3.0;
+
+    // 一致性检查给出的先验降权：R_eff = R / pre_weight。
+    double pre_weight = 1.0;
 };
 
 /**
@@ -47,6 +55,7 @@ struct RangeUpdateDebug {
     double residual = 0.0;
     double gate_used = 0.0;
     double sigma = 0.0;
+    double gamma = 1.0;
     double u_ned[3] = {0.0, 0.0, 0.0};
     double l_ecef[3] = {0.0, 0.0, 0.0};
     bool accepted = false;

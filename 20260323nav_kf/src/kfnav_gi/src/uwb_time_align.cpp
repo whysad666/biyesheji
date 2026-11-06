@@ -6,8 +6,15 @@
 #include "common/rotation.h"
 
 void UwbPvaHistory::push(int64_t t_ns, const PVA &pva) {
-    if (!buf_.empty() && t_ns <= buf_.back().t_ns) {
-        return; // 保持时间升序；重复/回退时间戳直接忽略
+    if (!buf_.empty()) {
+        if (t_ns < buf_.back().t_ns) {
+            return; // 保持时间升序
+        }
+        if (t_ns == buf_.back().t_ns) {
+            // 同一历元允许覆盖：先写 GNSS 更新后的状态，再写 range 更新后的状态。
+            buf_.back().pva = pva;
+            return;
+        }
     }
     TimedPva s;
     s.t_ns = t_ns;

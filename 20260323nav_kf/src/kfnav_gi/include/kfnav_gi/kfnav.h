@@ -25,6 +25,9 @@
 #include <pi_engine.h>
 #include <inspv_stekf_15.h>
 #include <range_types.h>
+#include <range_calib.h>
+#include <range_init_calib.h>
+#include <range_consistency.h>
 #include <uwb_time_align.h>
 #include <uwb_debug_logger.h>
 
@@ -126,6 +129,17 @@ private:
     AnchorVelocityTracker uwb_anchor_vel_;
     UwbDebugLogger uwb_logger_;
     bool uwb_logger_ready_ = false;
+
+    // Phase 3 dynamic initialization / calibration table
+    RangeCalibTable range_calib_table_;
+    RangeInitCalibrator range_init_calibrator_;
+    RangeConsistencyChecker range_checker_;
+    bool dynamic_init_active_ = false;
+    bool dynamic_init_pending_ = false;
+    bool range_update_enabled_ = true;
+    int64_t dynamic_init_start_ns_ = 0;
+    int64_t dynamic_init_duration_ns_ = 0;
+    void finishDynamicInit();
     
 
     // GNSS Origin

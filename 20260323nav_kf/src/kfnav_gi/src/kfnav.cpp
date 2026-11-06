@@ -6,6 +6,7 @@
 #include <range_measurement_model.h>
 #include <cmath>
 #include <Eigen/Core>
+#include <algorithm>
 #include <numeric>
 #include <limits>
 
@@ -592,6 +593,85 @@ void KfNav::realtime_ins_thread()
     }
 }
 
+void KfNav::finishDynamicInit()
+{
+    std::string message;
+    RangeInitResult result;
+    const bool ok = range_init_calibrator_.solve(
+        result, message,
+        pload->uwb_dynamic_init_min_samples,
+        pload->uwb_tau_sigma_max,
+        pload->uwb_init_residual_std_max,
+        pload->uwb_init_cond_max,
+        pload->uwb_init_half_tau_max,
+        pload->uwb_init_min_vr_std,
+        pload->uwb_init_gate);
+
+    if (ok)
+    {
+        for (const auto &kv : result.links)
+        {
+            if (!kv.second.ok)
+            {
+                continue;
+            }
+            RangeCalib cal;
+            cal.self_id = pload->uwb_self_id;
+            cal.anchor_id = kv.first;
+            cal.b_init = kv.second.b;
+            cal.sigma_b = kv.second.sigma_b;
+            const RangeCalib *old = range_calib_table_.find(cal.self_id, cal.anchor_id);
+            cal.s_cal = old ? old->s_cal : 1.0;
+            cal.k_cal = old ? old->k_cal : 0.0;
+            cal.d_min = old ? old->d_min : pload->uwb_range_min;
+            cal.d_max = old ? old->d_max : pload->uwb_range_max;
+            range_calib_table_.upsert(cal);
+        }
+        range_calib_table_.setTau(result.tau, result.sigma_tau);
+
+        if (!pload->uwb_debug_dir.empty())
+        {
+            const std::string path = pload->uwb_debug_dir + "/init_calib_table.csv";
+            if (range_calib_table_.writeCsv(path, pload->uwb_self_id))
+            {
+                ROS_INFO_STREAM("UWB DYNAMIC_INIT table written: " << path);
+            }
+        }
+
+        ROS_INFO_STREAM("UWB DYNAMIC_INIT PASSED: tau=" << result.tau
+                        << " s, sigma_tau=" << result.sigma_tau
+                        << " s, cond=" << result.cond
+                        << " residual_std=" << result.residual_std
+                        << " m, half_tau_diff=" << result.half_tau_diff
+                        << " s; " << message);
+    }
+    else
+    {
+        ROS_WARN_STREAM("UWB DYNAMIC_INIT FAILED: " << message
+                        << "; tau=" << result.tau
+                        << " s, sigma_tau=" << result.sigma_tau
+                        << " s, cond=" << result.cond
+                        << " residual_std=" << result.residual_std
+                        << " m, half_tau_diff=" << result.half_tau_diff
+                        << " s; using fallback table/defaults");
+    }
+
+    for (const auto &kv : result.links)
+    {
+        ROS_INFO_STREAM("  UWB init link " << kv.first
+                        << ": n=" << kv.second.n
+                        << " b=" << kv.second.b
+                        << " sigma_b=" << kv.second.sigma_b
+                        << " res_std=" << kv.second.residual_std
+                        << " ok=" << kv.second.ok);
+    }
+
+    dynamic_init_active_ = false;
+    dynamic_init_pending_ = false;
+    range_update_enabled_ = pload->is_range_using;
+    range_init_calibrator_.reset();
+}
+
 void KfNav::gnss_ins_thread()
 {
     assert(pload->ca_timelen > 0);
@@ -753,7 +833,66 @@ void KfNav::gnss_ins_thread()
     double sum_sq_e2 = 0;
     uint64_t predict_cnt = 0;
     uint64_t imu_step = 0;
-    
+
+    range_update_enabled_ = is_range_using;
+    if (pload->uwb_comp_enable)
+    {
+        private_nh_.getParam("is_gnss_using", is_gnss_using);
+
+        if (!pload->uwb_calib_file.empty())
+        {
+            std::string msg;
+            if (range_calib_table_.loadCsv(pload->uwb_calib_file, pload->uwb_self_id, &msg))
+            {
+                ROS_INFO_STREAM("UWB calib table loaded: " << msg);
+            }
+            else
+            {
+                ROS_WARN_STREAM("UWB calib table load failed: " << msg);
+            }
+        }
+
+        if (pload->uwb_dynamic_init_enable && is_range_using && is_gnss_using)
+        {
+            dynamic_init_pending_ = true;
+            dynamic_init_active_ = false;
+            range_update_enabled_ = false;
+            dynamic_init_start_ns_ =
+                static_cast<int64_t>(ca_end_time) +
+                static_cast<int64_t>(pload->uwb_dynamic_init_start_offset * 1e9);
+            dynamic_init_duration_ns_ =
+                static_cast<int64_t>(pload->uwb_dynamic_init_duration * 1e9);
+            ROS_INFO_STREAM("UWB DYNAMIC_INIT pending: CA end " << ca_end_time
+                            << " ns, offset " << pload->uwb_dynamic_init_start_offset
+                            << " s, start " << dynamic_init_start_ns_
+                            << " ns, duration " << pload->uwb_dynamic_init_duration << " s");
+        }
+        else
+        {
+            ROS_INFO_STREAM("UWB compensation: dynamic init disabled (enable="
+                            << pload->uwb_dynamic_init_enable << ", range=" << is_range_using
+                            << ", gnss=" << is_gnss_using << "); table size="
+                            << range_calib_table_.size() << ", tau="
+                            << range_calib_table_.tau());
+        }
+
+        // Phase 4b：一致性检查配置（硬门限 + 距离率 + 启动窗口中位数）。
+        RangeConsistencyConfig ccfg;
+        ccfg.enable = pload->uwb_consistency_enable;
+        ccfg.rate_frames = pload->uwb_consistency_rate_frames;
+        ccfg.rate_sigma = pload->uwb_consistency_rate_sigma;
+        ccfg.median_window = pload->uwb_consistency_median_window;
+        ccfg.median_sigma = pload->uwb_consistency_median_sigma;
+        ccfg.bias_weight = pload->uwb_consistency_bias_weight;
+        range_checker_.configure(ccfg);
+        ROS_INFO_STREAM("UWB consistency: enabled=" << ccfg.enable
+                        << ", rate_frames=" << ccfg.rate_frames
+                        << ", rate_sigma=" << ccfg.rate_sigma
+                        << ", median_window=" << ccfg.median_window
+                        << ", median_sigma=" << ccfg.median_sigma
+                        << ", bias_weight=" << ccfg.bias_weight);
+    }
+
     while (ros::ok())
     {
         imu1 = waitIMU_main();
@@ -769,14 +908,15 @@ void KfNav::gnss_ins_thread()
         predict_cnt++;
         imu_step++;
 
-        if (pload->uwb_comp_enable)
-        {
-            const int64_t t_ns = static_cast<int64_t>(gi_kf.timestamp());
-            uwb_pva_history_.push(t_ns, gi_kf.getPVA());
-            uwb_pva_history_.prune(t_ns, 3000000000LL);
-        }
-
         gistate = gi_kf.getNavState();
+
+        if (dynamic_init_pending_ &&
+            static_cast<int64_t>(gi_kf.timestamp()) >= dynamic_init_start_ns_)
+        {
+            dynamic_init_pending_ = false;
+            dynamic_init_active_ = true;
+            ROS_INFO_STREAM("UWB DYNAMIC_INIT collect start at " << gi_kf.timestamp() << " ns");
+        }
 
         if (imu_step % (pload->imudatarate / 2 / pload->nav_pub_rate) == 0)
         {
@@ -890,7 +1030,17 @@ void KfNav::gnss_ins_thread()
             }
         }
 
-        if (is_range_update && is_range_using)
+        // 先存 GNSS/baro 更新后的状态；range 插值应读 posterior，而不是传播前的 prior。
+        if (pload->uwb_comp_enable)
+        {
+            const int64_t t_ns = static_cast<int64_t>(gi_kf.timestamp());
+            uwb_pva_history_.push(t_ns, gi_kf.getPVA());
+            uwb_pva_history_.prune(t_ns, 3000000000LL);
+        }
+
+        if (is_range_update &&
+            (pload->uwb_comp_enable ? (range_update_enabled_ || dynamic_init_active_)
+                                    : is_range_using))
         {
             for (auto &anchor : range.anchors)
             {
@@ -907,7 +1057,10 @@ void KfNav::gnss_ins_thread()
                     continue;
                 }
 
-                if (anchor.range < pload->uwb_range_min || anchor.range > pload->uwb_range_max)
+                const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, anchor.tag);
+                const double cal_dmin = cal ? cal->d_min : pload->uwb_range_min;
+                const double cal_dmax = cal ? cal->d_max : pload->uwb_range_max;
+                if (anchor.range < cal_dmin || anchor.range > cal_dmax)
                 {
                     continue;
                 }
@@ -940,22 +1093,80 @@ void KfNav::gnss_ins_thread()
                 }
 
                 RangeModelResult model_r;
+                const bool have_model_r = RangeMeasurementModel::predict(
+                    pva_use, anchor_rad, pload->uwb_lever_arm, model_r);
                 double v_r = 0.0;
                 double elev = 0.0;
-                if (RangeMeasurementModel::predict(pva_use, anchor_rad, pload->uwb_lever_arm, model_r))
+                if (have_model_r)
                 {
                     const Eigen::Vector3d v_tag_ecef = Earth::cne(pva_use.pos) * pva_use.vel;
                     v_r = model_r.u_ecef.dot(v_tag_ecef - v_anchor);
                     elev = model_r.elev;
                 }
 
-                // ③ 标定表：Phase 2 先用默认值；Phase 3 替换为 RangeCalibTable 查表。
-                const double b_i = 0.0;
-                const double s_i = 1.0;
-                const double k_i = 0.0;
-                const double tau = pload->uwb_tau_init;
+                // ③ 动态初始化：只用 IMU+GNSS，收集 e = b_i + tau*v_r；不做 UWB 更新。
+                // d_pred 用 range 时刻插值 PVA，避免把 range→当前滤波历元的传播
+                // 误当成 b，导致 b 符号/量级错误和 tau 与 b 共线。
+                if (dynamic_init_active_)
+                {
+                    if (!have_model_r)
+                    {
+                        continue;
+                    }
+                    RangeInitSample sample;
+                    sample.anchor_id = anchor.tag;
+                    sample.t = std::max(
+                        0.0, static_cast<double>(t_range_ns - dynamic_init_start_ns_) * 1e-9);
+                    sample.range = anchor.range;
+                    sample.d_pred = model_r.d_pred;
+                    sample.v_r = v_r;
+                    sample.elev = model_r.elev;
+                    sample.s_cal = cal ? cal->s_cal : 1.0;
+                    sample.k_cal = cal ? cal->k_cal : 0.0;
+                    sample.gnss_ok = is_gnss_using && is_updating;
+                    range_init_calibrator_.add(sample);
+                    continue;
+                }
+
+                if (!range_update_enabled_)
+                {
+                    continue;
+                }
+
+                // ④ 标定表：动态初始化/离线表给出的 b_i/s_i/k_i/tau。
+                const double b_i = cal ? cal->b_init : 0.0;
+                const double s_i = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
+                const double k_i = cal ? cal->k_cal : 0.0;
+                const double tau = range_calib_table_.hasTau() ? range_calib_table_.tau()
+                                                                : pload->uwb_tau_init;
                 const double d_corr =
                     (anchor.range - b_i - tau * v_r - k_i * elev) / s_i;
+
+                // ⑤ Phase 4b 一致性检查：硬门限 + 2-3 帧距离率 + 窗口残差中位数。
+                //    这里用当前滤波历元的 d_pred（d_corr 已用 tau*v_r 桥接到该历元）。
+                //    被拒绝的帧不进 EKF，也不进检查器历史，避免污染后续判断。
+                double consistency_weight = 1.0;
+                int consistency_reason = 0;
+                bool consistency_pass = true;
+                double d_pred_chk = 0.0;
+                double residual_chk = 0.0;
+                if (pload->uwb_consistency_enable)
+                {
+                    RangeModelResult model_cur;
+                    if (!RangeMeasurementModel::predict(gi_kf.getPVA(), anchor_rad,
+                                                        pload->uwb_lever_arm, model_cur))
+                    {
+                        continue;
+                    }
+                    const RangeConsistencyResult cr = range_checker_.check(
+                        anchor.tag, t_range_ns, d_corr, model_cur.d_pred,
+                        pload->uwb_range_sigma, pload->uwb_range_gate);
+                    d_pred_chk = model_cur.d_pred;
+                    residual_chk = cr.residual;
+                    consistency_weight = cr.weight;
+                    consistency_reason = cr.reason;
+                    consistency_pass = cr.accept;
+                }
 
                 RangeUpdateOptions opt;
                 opt.lever_arm_body = pload->uwb_lever_arm;
@@ -965,15 +1176,33 @@ void KfNav::gnss_ins_thread()
                 opt.gate_max = pload->uwb_gate_max;
                 opt.use_adaptive_gate = pload->uwb_gate_adaptive;
                 opt.use_attitude_jacobian = pload->uwb_use_attitude_jacobian;
+                opt.use_igg = pload->uwb_igg_enable;
+                opt.igg_k0 = pload->uwb_igg_k0;
+                opt.igg_k1 = pload->uwb_igg_k1;
+                opt.pre_weight = consistency_weight;
 
                 RangeUpdateDebug dbg;
-                gi_kf.rangeUpdateCompensated(d_corr, anchor.position, opt, &dbg);
+                if (consistency_pass)
+                {
+                    gi_kf.rangeUpdateCompensated(d_corr, anchor.position, opt, &dbg);
+                }
+                else
+                {
+                    dbg.d_pred = d_pred_chk;
+                    dbg.range_corr = d_corr;
+                    dbg.residual = residual_chk;
+                    dbg.gate_used = pload->uwb_range_gate;
+                    dbg.sigma = pload->uwb_range_sigma;
+                    dbg.gamma = 1.0;
+                    dbg.accepted = false;
+                    dbg.reject_reason = 10 + consistency_reason;
+                }
 
                 if (uwb_logger_ready_)
                 {
                     const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
                     std::vector<double> row;
-                    row.reserve(17);
+                    row.reserve(19);
                     row.push_back(static_cast<double>(t_range_ns));
                     row.push_back(static_cast<double>(pload->uwb_self_id));
                     row.push_back(static_cast<double>(anchor.tag));
@@ -987,14 +1216,31 @@ void KfNav::gnss_ins_thread()
                     row.push_back(elev);
                     row.push_back(dbg.residual);
                     row.push_back(dbg.gate_used);
-                    row.push_back(1.0); // gamma placeholder, IGG off in Phase 2
+                    row.push_back(dbg.gamma);
                     row.push_back(dbg.accepted ? 1.0 : 0.0);
                     row.push_back(static_cast<double>(dbg.reject_reason));
                     row.push_back(std::sqrt(pos_sigma(0) * pos_sigma(0) +
                                              pos_sigma(1) * pos_sigma(1)));
+                    row.push_back(consistency_weight);
+                    row.push_back(static_cast<double>(consistency_reason));
                     uwb_logger_.logRange(row);
                 }
             }
+        }
+
+        // range 更新后再覆盖同一历元快照，供后续 range 插值使用。
+        if (pload->uwb_comp_enable)
+        {
+            const int64_t t_ns = static_cast<int64_t>(gi_kf.timestamp());
+            uwb_pva_history_.push(t_ns, gi_kf.getPVA());
+            uwb_pva_history_.prune(t_ns, 3000000000LL);
+        }
+
+        if (dynamic_init_active_ &&
+            static_cast<int64_t>(gi_kf.timestamp()) - dynamic_init_start_ns_ >=
+                dynamic_init_duration_ns_)
+        {
+            finishDynamicInit();
         }
 
         auto pos_err = Eigen::Vector3d(radiusMeridian, radiusLatiCircle, 1).cwiseProduct(gistate.pos - gnss.blh);

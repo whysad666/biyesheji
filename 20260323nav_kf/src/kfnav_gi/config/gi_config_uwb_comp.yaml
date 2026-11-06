@@ -2,7 +2,7 @@ imu_freq    : 200
 nav_pub_rate: 10
 precisionEchoEpoch: 10
 ca_timelength  : 30
-gnss_timelength: 200
+gnss_timelength: 300   # 动态初始化在 680-740 s，GNSS 保持到 830 s
 calc_timelength: 1600
 
 is_gnss_using: true
@@ -33,13 +33,15 @@ gnss_pos_std: [1.5,1.5,2.5]
 uwb_comp_enable: true
 uwb_self_id: 156
 uwb_lever_arm: [0.0, 0.0, 0.0]   # TODO: 填入实测值
-uwb_calib_file: ""
+# L3 包的 90 s 动态初始化未通过质量检查（τ 非平稳、链路 1 残差大），
+# 先回退到 0614-3 离线复核表；换专用动态初始化架次后再用在线拟合。
+uwb_calib_file: "/home/whysad/实验数据处理/nav_outputs/uwb_comp/offline_calib_0614_3.csv"
 
-# Phase 2 验证：sigma 先保持 5 m，门限用 5 m（自适应关闭）。
-# 新 H 不会像旧 H 那样用测量距离自动降权，40 m 门限会放进 20-30 m 野值。
-# Phase 3 标定 b/tau 后再把 sigma 收紧到 0.5 m，并重新开启带 gate_max 的自适应门限。
+# Phase 4b：安全门限保持 40 m（与历史 G1 一致），否则 GNSS 关闭后滤波器
+# 一旦漂出 15 m 就会被永久锁死；异常帧交给距离率/中位数一致性检查。
 uwb_range_sigma: 5.0
-uwb_range_gate: 5.0
+uwb_range_gate: 40.0
+uwb_init_gate: 5.0
 uwb_range_min: 1.0
 uwb_range_max: 300.0
 uwb_gate_adaptive: false
@@ -48,21 +50,26 @@ uwb_gate_max: 30.0
 uwb_use_attitude_jacobian: false
 
 uwb_time_align_enable: true
-uwb_dynamic_init_enable: false   # Phase 3 再打开
-uwb_dynamic_init_duration: 40.0
+# bag 分析：CA 500-530 s 静止；665-725 s 的 60 s 窗口速度和 v_r 激励最好。
+uwb_dynamic_init_enable: true
+uwb_dynamic_init_start_offset: 150.0  # CA 结束后 150 s 开始，对应 bag 680 s
+uwb_dynamic_init_duration: 60.0       # 680-740 s：两半都有 v_r 激励
 uwb_dynamic_init_min_samples: 300
 uwb_tau_init: 0.0
 uwb_tau_sigma_max: 0.05
 uwb_init_residual_std_max: 0.5
 uwb_init_cond_max: 1000
+uwb_init_half_tau_max: 0.02
+uwb_init_min_vr_std: 0.5
 
-uwb_consistency_enable: false    # Phase 4 再打开
+uwb_consistency_enable: true     # Phase 4b
 uwb_consistency_rate_frames: 2
 uwb_consistency_rate_sigma: 3.0
 uwb_consistency_median_window: 7
 uwb_consistency_median_sigma: 2.0
+uwb_consistency_bias_weight: 0.5
 
-uwb_igg_enable: false            # Phase 4 再打开
+uwb_igg_enable: true             # Phase 4a
 uwb_igg_k0: 1.5
 uwb_igg_k1: 3.0
 
