@@ -28,6 +28,7 @@
 #include <range_calib.h>
 #include <range_init_calib.h>
 #include <range_consistency.h>
+#include <range_bias_estimator.h>
 #include <uwb_time_align.h>
 #include <uwb_debug_logger.h>
 
@@ -134,6 +135,7 @@ private:
     RangeCalibTable range_calib_table_;
     RangeInitCalibrator range_init_calibrator_;
     RangeConsistencyChecker range_checker_;
+    RangeBiasEstimator range_bias_estimator_;
     bool dynamic_init_active_ = false;
     bool dynamic_init_pending_ = false;
     bool range_update_enabled_ = true;

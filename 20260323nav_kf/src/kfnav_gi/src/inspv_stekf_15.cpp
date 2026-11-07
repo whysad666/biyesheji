@@ -452,6 +452,12 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     }
 }
 
+Eigen::Matrix3d InsPvStekf15states::getPositionCovarianceNed() const {
+    const Eigen::Matrix3d P_blh = Cov_.block<3, 3>(P_ID, P_ID);
+    const Eigen::Matrix3d DR = Earth::DR(pvacur_.pos);
+    return DR * P_blh * DR.transpose();
+}
+
 Eigen::Vector3d InsPvStekf15states::getPositionSigmaNed() const {
     const Eigen::Matrix3d P_blh = Cov_.block<3, 3>(P_ID, P_ID);
     const Eigen::Matrix3d DR = Earth::DR(pvacur_.pos);

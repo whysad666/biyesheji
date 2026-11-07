@@ -54,6 +54,9 @@ public:
     // 位置误差协方差对应的 NED 标准差（m）。
     Eigen::Vector3d getPositionSigmaNed() const;
 
+    // 位置误差协方差的 NED 3x3 块（m^2），供在线 bias 估计器计算视线方向方差。
+    Eigen::Matrix3d getPositionCovarianceNed() const;
+
     void setAltitude(const double alti_measure);
 
     

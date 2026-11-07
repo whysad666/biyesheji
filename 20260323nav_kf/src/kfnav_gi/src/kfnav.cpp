@@ -891,6 +891,26 @@ void KfNav::gnss_ins_thread()
                         << ", median_window=" << ccfg.median_window
                         << ", median_sigma=" << ccfg.median_sigma
                         << ", bias_weight=" << ccfg.bias_weight);
+
+        // Phase 5：在线 δb/δs（独立估计器，导航 EKF 保持 15 维）。
+        RangeBiasEstimatorConfig bcfg;
+        bcfg.enable_b = pload->uwb_online_bias_enable;
+        bcfg.enable_s = pload->uwb_online_scale_enable;
+        bcfg.q_b = pload->uwb_q_b;
+        bcfg.q_s = pload->uwb_q_s;
+        bcfg.sigma_b0 = pload->uwb_sigma_b0;
+        bcfg.sigma_s0 = pload->uwb_sigma_s0;
+        bcfg.bias_clamp = pload->uwb_bias_clamp;
+        bcfg.scale_clamp = pload->uwb_scale_clamp;
+        bcfg.min_dpred_std = pload->uwb_obs_min_dpred_std;
+        range_bias_estimator_.configure(bcfg);
+        ROS_INFO_STREAM("UWB online bias/scale: " << bcfg.enable_b << " / " << bcfg.enable_s
+                        << ", q_b=" << bcfg.q_b << ", sigma_b0=" << bcfg.sigma_b0
+                        << ", clamp=" << bcfg.bias_clamp
+                        << ", obs(min_anchors=" << pload->uwb_obs_min_anchors
+                        << ", max_pos_sigma=" << pload->uwb_obs_max_pos_sigma
+                        << ", min_dpred_std=" << pload->uwb_obs_min_dpred_std
+                        << ", cond_max=" << pload->uwb_obs_cond_max << ")");
     }
 
     while (ros::ok())
@@ -1042,6 +1062,55 @@ void KfNav::gnss_ins_thread()
             (pload->uwb_comp_enable ? (range_update_enabled_ || dynamic_init_active_)
                                     : is_range_using))
         {
+            // Phase 5 可观测性门控：
+            //   GNSS 正在使用且水平位置 σ 足够小；或有效锚点数 >= 3 且视线几何条件数足够好。
+            //   不满足时只传播 δb/δs 的协方差，不更新状态（GNSS 丢失段冻结）。
+            bool observable_b = false;
+            bool observable_s = false;
+            {
+                const Eigen::Vector3d pos_sigma_pre = gi_kf.getPositionSigmaNed();
+                const double pos_sigma_h = std::sqrt(pos_sigma_pre(0) * pos_sigma_pre(0) +
+                                                     pos_sigma_pre(1) * pos_sigma_pre(1));
+                const bool gnss_ok = is_gnss_using && is_updating &&
+                                     pos_sigma_h < pload->uwb_obs_max_pos_sigma;
+                bool geom_ok = false;
+                if (!gnss_ok)
+                {
+                    int n_valid = 0;
+                    Eigen::MatrixXd U(3, static_cast<int>(range.anchors.size()));
+                    const PVA pva_now = gi_kf.getPVA();
+                    for (const auto &a : range.anchors)
+                    {
+                        const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, a.tag);
+                        const double dmin = cal ? cal->d_min : pload->uwb_range_min;
+                        const double dmax = cal ? cal->d_max : pload->uwb_range_max;
+                        if (a.range < dmin || a.range > dmax)
+                        {
+                            continue;
+                        }
+                        RangeModelResult m;
+                        if (!RangeMeasurementModel::predict(
+                                pva_now, RangeMeasurementModel::normalizeAnchorBlh(a.position),
+                                pload->uwb_lever_arm, m))
+                        {
+                            continue;
+                        }
+                        U.col(n_valid++) = m.u_ned;
+                    }
+                    if (n_valid >= pload->uwb_obs_min_anchors && n_valid >= 3)
+                    {
+                        U.conservativeResize(3, n_valid);
+                        Eigen::JacobiSVD<Eigen::MatrixXd> svd(
+                            U, Eigen::ComputeThinU | Eigen::ComputeThinV);
+                        const auto &sv = svd.singularValues();
+                        geom_ok = sv.size() >= 3 && sv(2) > 1e-6 &&
+                                  sv(0) / sv(2) < pload->uwb_obs_cond_max;
+                    }
+                }
+                observable_b = gnss_ok || geom_ok;
+                observable_s = observable_b && pload->uwb_online_scale_enable;
+            }
+
             for (auto &anchor : range.anchors)
             {
                 // printf("range_data: %d, %f,%f,%f, %f\n", anchor.tag, anchor.range, anchor.position(0), anchor.position(1), anchor.position(2));
@@ -1134,13 +1203,44 @@ void KfNav::gnss_ins_thread()
                 }
 
                 // ④ 标定表：动态初始化/离线表给出的 b_i/s_i/k_i/tau。
-                const double b_i = cal ? cal->b_init : 0.0;
-                const double s_i = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
+                const double b_init = cal ? cal->b_init : 0.0;
+                const double s_cal = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
                 const double k_i = cal ? cal->k_cal : 0.0;
                 const double tau = range_calib_table_.hasTau() ? range_calib_table_.tau()
                                                                 : pload->uwb_tau_init;
-                const double d_corr =
-                    (anchor.range - b_i - tau * v_r - k_i * elev) / s_i;
+                const bool online = pload->uwb_online_bias_enable ||
+                                    pload->uwb_online_scale_enable;
+                range_bias_estimator_.ensureLink(anchor.tag, b_init, s_cal, t_range_ns);
+
+                double b_used = b_init;
+                double s_used = s_cal;
+                double d_corr = 0.0;
+                if (online)
+                {
+                    const RangeBiasState *bst = range_bias_estimator_.find(anchor.tag);
+                    if (bst != nullptr)
+                    {
+                        b_used = bst->bTotal();
+                        s_used = (bst->sTotal() > 1e-6) ? bst->sTotal() : 1.0;
+                    }
+                    d_corr = range_bias_estimator_.correctedRange(
+                        anchor.tag, anchor.range, tau, v_r, elev, k_i);
+                }
+                else
+                {
+                    d_corr = (anchor.range - b_init - tau * v_r - k_i * elev) / s_cal;
+                }
+
+                // 当前滤波历元的 d_pred：一致性检查与在线 δb 估计器共用。
+                RangeModelResult model_cur;
+                const bool have_model_cur = RangeMeasurementModel::predict(
+                    gi_kf.getPVA(), anchor_rad, pload->uwb_lever_arm, model_cur);
+                double pos_var_los = 0.0;
+                if (have_model_cur)
+                {
+                    const Eigen::Matrix3d P_ned = gi_kf.getPositionCovarianceNed();
+                    pos_var_los = model_cur.u_ned.transpose() * P_ned * model_cur.u_ned;
+                }
 
                 // ⑤ Phase 4b 一致性检查：硬门限 + 2-3 帧距离率 + 窗口残差中位数。
                 //    这里用当前滤波历元的 d_pred（d_corr 已用 tau*v_r 桥接到该历元）。
@@ -1152,9 +1252,7 @@ void KfNav::gnss_ins_thread()
                 double residual_chk = 0.0;
                 if (pload->uwb_consistency_enable)
                 {
-                    RangeModelResult model_cur;
-                    if (!RangeMeasurementModel::predict(gi_kf.getPVA(), anchor_rad,
-                                                        pload->uwb_lever_arm, model_cur))
+                    if (!have_model_cur)
                     {
                         continue;
                     }
@@ -1198,6 +1296,16 @@ void KfNav::gnss_ins_thread()
                     dbg.reject_reason = 10 + consistency_reason;
                 }
 
+                // Phase 5：导航更新后再更新 δb/δs，新值从下一帧开始生效，
+                // 避免同一帧既用它算 d_corr 又用它吸收自己的新息。
+                if (online && dbg.accepted && have_model_cur)
+                {
+                    range_bias_estimator_.update(anchor.tag, t_range_ns,
+                                                 model_cur.d_pred, anchor.range, tau, v_r,
+                                                 elev, k_i, pload->uwb_range_sigma,
+                                                 pos_var_los, observable_b, observable_s);
+                }
+
                 if (uwb_logger_ready_)
                 {
                     const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
@@ -1209,8 +1317,8 @@ void KfNav::gnss_ins_thread()
                     row.push_back(anchor.range);
                     row.push_back(dbg.d_pred);
                     row.push_back(d_corr);
-                    row.push_back(b_i);
-                    row.push_back(s_i);
+                    row.push_back(b_used);
+                    row.push_back(s_used);
                     row.push_back(tau);
                     row.push_back(v_r);
                     row.push_back(elev);
@@ -1224,6 +1332,29 @@ void KfNav::gnss_ins_thread()
                     row.push_back(consistency_weight);
                     row.push_back(static_cast<double>(consistency_reason));
                     uwb_logger_.logRange(row);
+
+                    if (online)
+                    {
+                        const RangeBiasState *bst = range_bias_estimator_.find(anchor.tag);
+                        if (bst != nullptr)
+                        {
+                            std::vector<double> brow;
+                            brow.reserve(12);
+                            brow.push_back(static_cast<double>(t_range_ns));
+                            brow.push_back(static_cast<double>(anchor.tag));
+                            brow.push_back(bst->b_init);
+                            brow.push_back(bst->delta_b);
+                            brow.push_back(bst->bTotal());
+                            brow.push_back(bst->s_cal);
+                            brow.push_back(bst->delta_s);
+                            brow.push_back(bst->sTotal());
+                            brow.push_back(bst->p_bb);
+                            brow.push_back(bst->p_ss);
+                            brow.push_back(observable_b ? 1.0 : 0.0);
+                            brow.push_back(observable_s ? 1.0 : 0.0);
+                            uwb_logger_.logBias(brow);
+                        }
+                    }
                 }
             }
         }

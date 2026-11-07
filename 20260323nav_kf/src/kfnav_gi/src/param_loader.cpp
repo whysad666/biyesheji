@@ -140,6 +140,7 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_obs_min_anchors = config["uwb_obs_min_anchors"].as<int>(3);
     uwb_obs_max_pos_sigma = config["uwb_obs_max_pos_sigma"].as<double>(1.0);
     uwb_obs_min_dpred_std = config["uwb_obs_min_dpred_std"].as<double>(2.0);
+    uwb_obs_cond_max = config["uwb_obs_cond_max"].as<double>(100.0);
     uwb_max_links = config["uwb_max_links"].as<int>(32);
 
     uwb_debug_dir = config["uwb_debug_dir"].as<std::string>("");
@@ -163,7 +164,13 @@ bool ParamLoader::load(const std::string &filename) {
               << ")" << std::endl;
     std::cout << " -- uwb_consistency/igg    :" << uwb_consistency_enable << " / " << uwb_igg_enable
               << " (bias_weight " << uwb_consistency_bias_weight << ")" << std::endl;
-    std::cout << " -- uwb_online_bias/scale  :" << uwb_online_bias_enable << " / " << uwb_online_scale_enable << std::endl;
+    std::cout << " -- uwb_online_bias/scale  :" << uwb_online_bias_enable << " / " << uwb_online_scale_enable
+              << " (q_b " << uwb_q_b << ", sigma_b0 " << uwb_sigma_b0
+              << ", clamp " << uwb_bias_clamp << ")" << std::endl;
+    std::cout << " -- uwb_obs_gate           : min_anchors " << uwb_obs_min_anchors
+              << ", max_pos_sigma " << uwb_obs_max_pos_sigma
+              << ", min_dpred_std " << uwb_obs_min_dpred_std
+              << ", cond_max " << uwb_obs_cond_max << std::endl;
     std::cout << " -- uwb_debug_dir          :" << uwb_debug_dir << std::endl;
 
     if (uwb_comp_enable && uwb_self_id <= 0)

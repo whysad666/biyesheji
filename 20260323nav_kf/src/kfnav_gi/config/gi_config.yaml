@@ -83,6 +83,7 @@ uwb_scale_clamp: 0.05
 uwb_obs_min_anchors: 3
 uwb_obs_max_pos_sigma: 1.0
 uwb_obs_min_dpred_std: 2.0
+uwb_obs_cond_max: 100.0
 uwb_max_links: 32
 uwb_debug_dir: ""
 

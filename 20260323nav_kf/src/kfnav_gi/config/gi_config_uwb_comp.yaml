@@ -73,7 +73,7 @@ uwb_igg_enable: true             # Phase 4a
 uwb_igg_k0: 1.5
 uwb_igg_k1: 3.0
 
-uwb_online_bias_enable: false    # Phase 5 再打开
+uwb_online_bias_enable: true     # Phase 5b：在线 δb（仅在可观测条件下更新）
 uwb_online_scale_enable: false   # 第一轮先只估 δb，稳定后再开 δs
 uwb_q_b: 0.01
 uwb_q_s: 1.0e-4
@@ -85,6 +85,7 @@ uwb_scale_clamp: 0.05
 uwb_obs_min_anchors: 3
 uwb_obs_max_pos_sigma: 1.0
 uwb_obs_min_dpred_std: 2.0
+uwb_obs_cond_max: 100.0          # N>=3 时 LOS 几何条件数上限
 uwb_max_links: 32
 uwb_debug_dir: "/home/whysad/实验数据处理/nav_outputs/uwb_comp"
 

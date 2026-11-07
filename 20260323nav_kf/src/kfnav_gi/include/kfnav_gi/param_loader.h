@@ -108,6 +108,7 @@ public:
     int uwb_obs_min_anchors;
     double uwb_obs_max_pos_sigma;
     double uwb_obs_min_dpred_std;
+    double uwb_obs_cond_max;             // LOS 几何条件数上限（N>=3 时启用）
     int uwb_max_links;                   // 估计器链路数量安全上限
 
     std::string uwb_debug_dir;           // 日志目录；空表示关闭
