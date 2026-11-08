@@ -48,10 +48,10 @@ uwb_gate_max: 30.0
 uwb_use_attitude_jacobian: false
 
 uwb_time_align_enable: true
-# GNSS 在 730 s 关闭；动态初始化窗口整体前移到 670-730 s，保证全部样本有 GNSS。
+# GNSS 在 730 s 关闭；初始化窗口前移到 630-690 s，留 690-730 s 给在线 δb。
 uwb_dynamic_init_enable: true
-uwb_dynamic_init_start_offset: 140.0  # CA 结束后 140 s，对应 bag 670 s
-uwb_dynamic_init_duration: 60.0       # 670-730 s
+uwb_dynamic_init_start_offset: 100.0  # CA 结束后 100 s，对应 bag 630 s
+uwb_dynamic_init_duration: 60.0       # 630-690 s
 uwb_dynamic_init_min_samples: 300
 uwb_tau_init: 0.0
 uwb_tau_sigma_max: 0.05
@@ -71,7 +71,7 @@ uwb_igg_enable: true             # Phase 4a
 uwb_igg_k0: 1.5
 uwb_igg_k1: 3.0
 
-uwb_online_bias_enable: false    # Phase 5 再打开
+uwb_online_bias_enable: true     # Phase 5b：GNSS 690-730 s 内在线更新 δb，之后冻结
 uwb_online_scale_enable: false
 uwb_q_b: 0.01
 uwb_q_s: 1.0e-4

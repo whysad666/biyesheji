@@ -351,27 +351,109 @@ bool RangeInitCalibrator::solve(RangeInitResult &out, std::string &message,
         }
     }
 
-    // 6) 质量检查。
+    // 6) τ 质量单独判定：τ 不可辨识时不让它拖垮可辨识的 b。
+    bool tau_ok = true;
+    std::ostringstream tau_why;
+    if (!(out.sigma_tau <= max_sigma_tau)) {
+        tau_ok = false;
+        tau_why << "sigma_tau " << out.sigma_tau << " > " << max_sigma_tau << "; ";
+    }
+    if (!(out.cond <= static_cast<double>(max_cond))) {
+        tau_ok = false;
+        tau_why << "cond " << out.cond << " > " << max_cond << "; ";
+    }
+    if (!half_ok) {
+        tau_ok = false;
+        tau_why << "half-split fit failed; ";
+    } else if (!(out.half_tau_diff <= max_half_tau_diff)) {
+        tau_ok = false;
+        tau_why << "half_tau_diff " << out.half_tau_diff << " > " << max_half_tau_diff << "; ";
+    }
+
+    std::ostringstream tail;
+    if (half_skipped) {
+        tail << "half-split skipped (low v_r excitation: "
+             << half_vr_std[0] << " / " << half_vr_std[1]
+             << " m/s, min " << min_vr_std << ")";
+    }
+
+    if (!tau_ok) {
+        // τ 被拒绝：固定 τ=0 重新拟合 b-only，避免 τ 与 b 共线污染 b。
+        Eigen::MatrixXd Xb(m, n_anchor);
+        for (int i = 0; i < m; ++i) {
+            Xb.row(i) = X.block(i, 0, 1, n_anchor);
+        }
+        FitResult fb = fitHuber(Xb, y);
+        if (!fb.ok) {
+            message = "tau rejected (" + tau_why.str() +
+                      "); b-only fit failed: " + fb.message;
+            out.message = message;
+            out.ok = false;
+            return false;
+        }
+        if (!(fb.robust_std <= max_residual_std)) {
+            std::ostringstream why;
+            why << "tau rejected (" << tau_why.str() << "); b-only residual_std "
+                << fb.robust_std << " > " << max_residual_std << "; ";
+            message = why.str();
+            out.message = message;
+            out.ok = false;
+            return false;
+        }
+
+        out.tau = 0.0;
+        out.sigma_tau = 0.0;
+        out.half_tau_diff = 0.0;
+        out.cond = fb.cond;
+        out.residual_std = fb.robust_std;
+
+        for (const auto &kv : filtered) {
+            RangeInitLinkResult lr;
+            lr.anchor_id = kv.first;
+            lr.n = static_cast<int>(kv.second.size());
+            const auto it = col.find(kv.first);
+            if (it != col.end()) {
+                const int c = it->second;
+                lr.b = fb.theta(c);
+                lr.sigma_b = std::sqrt(std::max(0.0, fb.cov(c, c)));
+                std::vector<double> link_res;
+                for (int i = 0; i < m; ++i) {
+                    if (std::fabs(Xb(i, c) - 1.0) < 1e-12) {
+                        link_res.push_back(y(i) - Xb.row(i).dot(fb.theta));
+                    }
+                }
+                if (!link_res.empty()) {
+                    const double med = medianOf(link_res);
+                    std::vector<double> ad;
+                    ad.reserve(link_res.size());
+                    for (double v : link_res) {
+                        ad.push_back(std::fabs(v - med));
+                    }
+                    lr.residual_std = 1.4826 * medianOf(ad);
+                } else {
+                    lr.residual_std = 0.0;
+                }
+                lr.ok = true;
+            }
+            out.links[kv.first] = lr;
+        }
+
+        out.ok = true;
+        message = "dynamic init passed (tau rejected: " + tau_why.str() +
+                  "b kept with tau=0)";
+        if (!tail.str().empty()) {
+            message += "; " + tail.str();
+        }
+        out.message = message;
+        return true;
+    }
+
+    // 7) τ 通过后只检查 b/模型残差。
     bool ok = true;
     std::ostringstream why;
-    if (!(out.sigma_tau <= max_sigma_tau)) {
-        ok = false;
-        why << "sigma_tau " << out.sigma_tau << " > " << max_sigma_tau << "; ";
-    }
     if (!(out.residual_std <= max_residual_std)) {
         ok = false;
         why << "residual_std " << out.residual_std << " > " << max_residual_std << "; ";
-    }
-    if (!(out.cond <= static_cast<double>(max_cond))) {
-        ok = false;
-        why << "cond " << out.cond << " > " << max_cond << "; ";
-    }
-    if (!half_ok) {
-        ok = false;
-        why << "half-split fit failed; ";
-    } else if (!(out.half_tau_diff <= max_half_tau_diff)) {
-        ok = false;
-        why << "half_tau_diff " << out.half_tau_diff << " > " << max_half_tau_diff << "; ";
     }
 
     out.ok = ok;
@@ -379,12 +461,8 @@ bool RangeInitCalibrator::solve(RangeInitResult &out, std::string &message,
     if (!ok && message.empty()) {
         message = "dynamic init failed";
     }
-    if (half_skipped) {
-        std::ostringstream h;
-        h << "half-split skipped (low v_r excitation: "
-          << half_vr_std[0] << " / " << half_vr_std[1]
-          << " m/s, min " << min_vr_std << ")";
-        message += "; " + h.str();
+    if (!tail.str().empty()) {
+        message += "; " + tail.str();
     }
     out.message = message;
     return ok;
