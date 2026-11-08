@@ -442,7 +442,7 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     Eigen::MatrixXd Rmat(1, 1);
     Rmat(0, 0) = R_eff;
 
-    EKFUpdate(Zmat, H, Rmat);
+    EKFUpdateMasked(Zmat, H, Rmat, opt.decouple_attitude, false);
     checkCov();
     stateFeedback();
 
@@ -823,6 +823,31 @@ void InsPvStekf15states::EKFUpdate(const Eigen::MatrixXd &dz, const Eigen::Matri
     // if state feedback is performed after every update, dx_ is always zero before the update
     // the following formula can be simplified as : dx_ = K * dz;
     dx_ = dx_ + K * (dz - H * dx_);
+    Cov_ = I * Cov_ * I.transpose() + K * R * K.transpose();
+}
+
+void InsPvStekf15states::EKFUpdateMasked(const Eigen::MatrixXd &dz, const Eigen::MatrixXd &H,
+                                         const Eigen::MatrixXd &R, bool zero_attitude,
+                                         bool zero_bias) {
+    assert(H.cols() == Cov_.rows());
+    assert(dz.rows() == H.rows());
+    assert(dz.rows() == R.rows());
+    assert(dz.cols() == 1);
+
+    auto temp = H * Cov_ * H.transpose() + R;
+    Eigen::MatrixXd K = Cov_ * H.transpose() * temp.inverse();
+
+    // 测距不含姿态/零偏信息：屏蔽对应增益行，避免通过 P 的交叉项污染这些状态。
+    if (zero_attitude) {
+        K.block<3, 1>(PHI_ID, 0).setZero();
+    }
+    if (zero_bias) {
+        K.block<3, 1>(BG_ID, 0).setZero();
+        K.block<3, 1>(BA_ID, 0).setZero();
+    }
+
+    dx_ = dx_ + K * (dz - H * dx_);
+    Eigen::MatrixXd I = Eigen::MatrixXd::Identity(StateDim, StateDim) - K * H;
     Cov_ = I * Cov_ * I.transpose() + K * R * K.transpose();
 }
 

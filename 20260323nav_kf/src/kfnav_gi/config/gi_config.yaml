@@ -47,6 +47,12 @@ uwb_gate_adaptive: true
 uwb_gate_nsigma: 3.0
 uwb_gate_max: 30.0
 uwb_use_attitude_jacobian: false
+uwb_decouple_attitude: false
+uwb_gate_recovery_enable: false
+uwb_gate_recovery_frames: 8
+uwb_gate_recovery_duration: 12
+uwb_gate_recovery_gate: 500.0
+uwb_gate_recovery_weight: 0.01
 
 uwb_time_align_enable: false
 uwb_dynamic_init_enable: false

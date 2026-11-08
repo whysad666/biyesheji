@@ -72,6 +72,14 @@ public:
     double uwb_gate_nsigma;              // 自适应门限倍数
     double uwb_gate_max;                 // 自适应门限上限，m
     bool uwb_use_attitude_jacobian;      // 预留：杆臂姿态偏导 H(phi)
+    bool uwb_decouple_attitude;          // 测距更新不修正姿态（K 姿态行置零）
+
+    // 门限锁死恢复：连续拒绝后放宽门限并用大 R 软重捕。
+    bool uwb_gate_recovery_enable;
+    int uwb_gate_recovery_frames;        // 连续拒绝多少帧后触发
+    int uwb_gate_recovery_duration;      // 恢复模式持续多少帧
+    double uwb_gate_recovery_gate;       // 恢复模式门限，m
+    double uwb_gate_recovery_weight;     // 恢复模式 pre_weight
 
     bool uwb_time_align_enable;          // 是否按 range 时间戳插值 PVA
     bool uwb_dynamic_init_enable;        // 是否执行动态初始化

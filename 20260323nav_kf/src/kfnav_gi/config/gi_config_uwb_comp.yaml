@@ -48,6 +48,12 @@ uwb_gate_adaptive: false
 uwb_gate_nsigma: 3.0
 uwb_gate_max: 30.0
 uwb_use_attitude_jacobian: false
+uwb_decouple_attitude: true
+uwb_gate_recovery_enable: true
+uwb_gate_recovery_frames: 8
+uwb_gate_recovery_duration: 12
+uwb_gate_recovery_gate: 500.0
+uwb_gate_recovery_weight: 0.01
 
 uwb_time_align_enable: true
 # bag 分析：CA 500-530 s 静止；665-725 s 的 60 s 窗口速度和 v_r 激励最好。

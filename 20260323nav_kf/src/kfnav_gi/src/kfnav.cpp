@@ -1242,15 +1242,25 @@ void KfNav::gnss_ins_thread()
                     pos_var_los = model_cur.u_ned.transpose() * P_ned * model_cur.u_ned;
                 }
 
+                // 门限锁死恢复：该链路是否处于软重捕窗口。
+                RangeGateRecoveryState &grs = gate_recovery_[anchor.tag];
+                const bool recovery_mode = (grs.recovery_left > 0);
+
                 // ⑤ Phase 4b 一致性检查：硬门限 + 2-3 帧距离率 + 窗口残差中位数。
                 //    这里用当前滤波历元的 d_pred（d_corr 已用 tau*v_r 桥接到该历元）。
                 //    被拒绝的帧不进 EKF，也不进检查器历史，避免污染后续判断。
+                //    恢复模式下跳过一致性层，改用大 R 软重捕。
                 double consistency_weight = 1.0;
                 int consistency_reason = 0;
                 bool consistency_pass = true;
                 double d_pred_chk = 0.0;
                 double residual_chk = 0.0;
-                if (pload->uwb_consistency_enable)
+                if (recovery_mode)
+                {
+                    consistency_weight = pload->uwb_gate_recovery_weight;
+                    consistency_reason = 4; // gate recovery
+                }
+                else if (pload->uwb_consistency_enable)
                 {
                     if (!have_model_cur)
                     {
@@ -1278,6 +1288,12 @@ void KfNav::gnss_ins_thread()
                 opt.igg_k0 = pload->uwb_igg_k0;
                 opt.igg_k1 = pload->uwb_igg_k1;
                 opt.pre_weight = consistency_weight;
+                opt.decouple_attitude = pload->uwb_decouple_attitude;
+                if (recovery_mode)
+                {
+                    opt.gate = pload->uwb_gate_recovery_gate;
+                    opt.pre_weight = pload->uwb_gate_recovery_weight;
+                }
 
                 RangeUpdateDebug dbg;
                 if (consistency_pass)
@@ -1294,6 +1310,61 @@ void KfNav::gnss_ins_thread()
                     dbg.gamma = 1.0;
                     dbg.accepted = false;
                     dbg.reject_reason = 10 + consistency_reason;
+                }
+
+                // 门限锁死恢复状态机：连续拒绝 -> 软重捕窗口；恢复帧用大 R。
+                if (pload->uwb_gate_recovery_enable)
+                {
+                    const bool rejected_by_gate =
+                        !dbg.accepted && (dbg.reject_reason == 1 || dbg.reject_reason == 11);
+                    if (rejected_by_gate)
+                    {
+                        grs.reject_streak++;
+                        grs.recent_res.push_back(dbg.residual);
+                        while (grs.recent_res.size() > 5)
+                        {
+                            grs.recent_res.pop_front();
+                        }
+                    }
+                    else if (dbg.accepted)
+                    {
+                        grs.reject_streak = 0;
+                        grs.recent_res.clear();
+                    }
+
+                    if (recovery_mode)
+                    {
+                        if (grs.recovery_left > 0)
+                        {
+                            grs.recovery_left--;
+                        }
+                    }
+                    else if (grs.reject_streak >= pload->uwb_gate_recovery_frames &&
+                             grs.recent_res.size() >= 3)
+                    {
+                        // 要求残差同号且中位数在恢复门限内，避免把随机野值当成锁死。
+                        bool same_sign = true;
+                        const double s0 = (grs.recent_res.front() >= 0.0) ? 1.0 : -1.0;
+                        for (double r : grs.recent_res)
+                        {
+                            if ((r >= 0.0 ? 1.0 : -1.0) != s0)
+                            {
+                                same_sign = false;
+                                break;
+                            }
+                        }
+                        std::vector<double> tmp(grs.recent_res.begin(), grs.recent_res.end());
+                        std::sort(tmp.begin(), tmp.end());
+                        const double med = tmp[tmp.size() / 2];
+                        if (same_sign && std::fabs(med) < pload->uwb_gate_recovery_gate)
+                        {
+                            grs.recovery_left = pload->uwb_gate_recovery_duration;
+                            grs.reject_streak = 0;
+                            grs.recent_res.clear();
+                            ROS_WARN_STREAM_THROTTLE(1.0, "UWB gate recovery triggered: anchor "
+                                                    << anchor.tag << " residual median " << med);
+                        }
+                    }
                 }
 
                 // Phase 5：导航更新后再更新 δb/δs，新值从下一帧开始生效，

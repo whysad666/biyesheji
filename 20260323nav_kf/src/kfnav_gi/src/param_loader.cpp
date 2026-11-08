@@ -104,6 +104,13 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_gate_nsigma = config["uwb_gate_nsigma"].as<double>(3.0);
     uwb_gate_max = config["uwb_gate_max"].as<double>(30.0);
     uwb_use_attitude_jacobian = config["uwb_use_attitude_jacobian"].as<bool>(false);
+    uwb_decouple_attitude = config["uwb_decouple_attitude"].as<bool>(false);
+
+    uwb_gate_recovery_enable = config["uwb_gate_recovery_enable"].as<bool>(false);
+    uwb_gate_recovery_frames = config["uwb_gate_recovery_frames"].as<int>(8);
+    uwb_gate_recovery_duration = config["uwb_gate_recovery_duration"].as<int>(12);
+    uwb_gate_recovery_gate = config["uwb_gate_recovery_gate"].as<double>(500.0);
+    uwb_gate_recovery_weight = config["uwb_gate_recovery_weight"].as<double>(0.01);
 
     uwb_time_align_enable = config["uwb_time_align_enable"].as<bool>(false);
     uwb_dynamic_init_enable = config["uwb_dynamic_init_enable"].as<bool>(false);
@@ -155,6 +162,12 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- uwb_gate_adaptive      :" << uwb_gate_adaptive
               << " (nsigma " << uwb_gate_nsigma << ", max " << uwb_gate_max << ")" << std::endl;
     std::cout << " -- uwb_attitude_jacobian  :" << uwb_use_attitude_jacobian << std::endl;
+    std::cout << " -- uwb_decouple_attitude  :" << uwb_decouple_attitude << std::endl;
+    std::cout << " -- uwb_gate_recovery      :" << uwb_gate_recovery_enable
+              << " (frames " << uwb_gate_recovery_frames
+              << ", duration " << uwb_gate_recovery_duration
+              << ", gate " << uwb_gate_recovery_gate
+              << ", weight " << uwb_gate_recovery_weight << ")" << std::endl;
     std::cout << " -- uwb_time_align_enable  :" << uwb_time_align_enable << std::endl;
     std::cout << " -- uwb_dynamic_init       :" << uwb_dynamic_init_enable
               << " (offset " << uwb_dynamic_init_start_offset

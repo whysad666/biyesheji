@@ -133,6 +133,16 @@ private:
     void EKFUpdate(const Eigen::MatrixXd &dz, const Eigen::MatrixXd &H, const Eigen::MatrixXd &R);
 
     /**
+     * @brief 带状态行屏蔽的 EKF 更新。
+     * @param zero_attitude 将 K 的姿态行置零（测距不修正姿态）
+     * @param zero_bias     将 K 的 IMU 零偏行置零
+     *
+     * 使用 Joseph 形式；置零后的 K 是次优增益，但协方差更新仍保持 PSD。
+     */
+    void EKFUpdateMasked(const Eigen::MatrixXd &dz, const Eigen::MatrixXd &H, const Eigen::MatrixXd &R,
+                         bool zero_attitude, bool zero_bias);
+
+    /**
      * @brief 反馈误差状态到当前状态
      *        feedback error state to the current state
      * */

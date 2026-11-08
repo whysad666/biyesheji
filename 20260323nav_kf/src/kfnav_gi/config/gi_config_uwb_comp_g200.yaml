@@ -46,6 +46,12 @@ uwb_gate_adaptive: false
 uwb_gate_nsigma: 3.0
 uwb_gate_max: 30.0
 uwb_use_attitude_jacobian: false
+uwb_decouple_attitude: true
+uwb_gate_recovery_enable: true
+uwb_gate_recovery_frames: 8
+uwb_gate_recovery_duration: 12
+uwb_gate_recovery_gate: 500.0
+uwb_gate_recovery_weight: 0.01
 
 uwb_time_align_enable: true
 # GNSS 在 730 s 关闭；初始化窗口前移到 630-690 s，留 690-730 s 给在线 δb。

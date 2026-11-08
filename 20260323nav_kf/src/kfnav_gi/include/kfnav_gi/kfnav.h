@@ -7,6 +7,7 @@
 #include <deque>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <vector>
 #include <yaml-cpp/yaml.h>
 #include <fileio/filebase.h>
@@ -136,6 +137,14 @@ private:
     RangeInitCalibrator range_init_calibrator_;
     RangeConsistencyChecker range_checker_;
     RangeBiasEstimator range_bias_estimator_;
+
+    // 门限锁死恢复：每链路连续拒绝计数、恢复窗口和最近残差。
+    struct RangeGateRecoveryState {
+        int reject_streak = 0;
+        int recovery_left = 0;
+        std::deque<double> recent_res;
+    };
+    std::map<int, RangeGateRecoveryState> gate_recovery_;
     bool dynamic_init_active_ = false;
     bool dynamic_init_pending_ = false;
     bool range_update_enabled_ = true;

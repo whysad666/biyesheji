@@ -44,6 +44,10 @@ struct RangeUpdateOptions {
 
     // 一致性检查给出的先验降权：R_eff = R / pre_weight。
     double pre_weight = 1.0;
+
+    // 姿态解耦：测距更新只修正位置/速度，不通过 P 的交叉项修正姿态。
+    // 近共址锚点几何下可避免测距偏差污染航向。
+    bool decouple_attitude = false;
 };
 
 /**
