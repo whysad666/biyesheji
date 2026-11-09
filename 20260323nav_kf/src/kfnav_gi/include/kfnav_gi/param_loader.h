@@ -59,6 +59,9 @@ public:
     // UWB 测距补偿（Phase 1：只加载参数；uwb_comp_enable=false 时行为不变）
     // ------------------------------------------------------------------
     bool uwb_comp_enable;
+    bool uwb_batch_update;               // 同一历元所有锚点联合更新
+    bool uwb_project_observable;         // 测距修正投影到 LOS 可观测子空间
+    double uwb_project_epsilon;          // 投影正则项
     int uwb_self_id;                     // 本机 UWB tag ID，例如 156
     Eigen::Vector3d uwb_lever_arm;       // IMU中心 -> UWB相位中心，body FRD，单位 m
     std::string uwb_calib_file;          // 离线标定表 CSV；空表示不使用

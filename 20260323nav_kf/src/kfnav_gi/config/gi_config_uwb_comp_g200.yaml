@@ -32,6 +32,9 @@ gnss_pos_std: [1.5,1.5,2.5]
 # 杆臂 l = p_UWB - p_IMU，body FRD：+x 前、+y 右、+z 下，单位 m
 # ------------------------------------------------------------------
 uwb_comp_enable: true
+uwb_batch_update: false
+uwb_project_observable: false
+uwb_project_epsilon: 1.0e-6
 uwb_self_id: 156
 uwb_lever_arm: [0.0, 0.0, 0.0]   # TODO: 填入实测值
 uwb_calib_file: "/home/whysad/实验数据处理/nav_outputs/uwb_comp/offline_calib_0614_3.csv"
@@ -83,7 +86,7 @@ uwb_q_b: 0.01
 uwb_q_s: 1.0e-4
 uwb_sigma_b0: 0.5
 uwb_sigma_s0: 0.01
-uwb_bias_clamp: 3.0
+uwb_bias_clamp: 3.0             # 3 m 上限是保护；8 m 试过，未改善且全程仍可能发散
 uwb_scale_clamp: 0.05
 
 uwb_obs_min_anchors: 3

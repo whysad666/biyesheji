@@ -1111,6 +1111,352 @@ void KfNav::gnss_ins_thread()
                 observable_s = observable_b && pload->uwb_online_scale_enable;
             }
 
+            if (pload->uwb_batch_update && pload->uwb_comp_enable && !dynamic_init_active_)
+            {
+                struct BatchCtx {
+                    int anchor_id = -1;
+                    int64_t t_range_ns = 0;
+                    double range_raw = 0.0;
+                    double d_corr = 0.0;
+                    double b_used = 0.0;
+                    double s_used = 1.0;
+                    double tau = 0.0;
+                    double v_r = 0.0;
+                    double elev = 0.0;
+                    double k_i = 0.0;
+                    double d_pred = 0.0;
+                    double residual = 0.0;
+                    double pos_var_los = 0.0;
+                    double consistency_weight = 1.0;
+                    int consistency_reason = 0;
+                    bool consistency_pass = true;
+                    bool recovery_mode = false;
+                    bool have_model = false;
+                    RangeBatchItem item;
+                };
+
+                std::vector<BatchCtx> ctxs;
+                ctxs.reserve(range.anchors.size());
+
+                for (auto &anchor : range.anchors)
+                {
+                    if (anchor.range < 1.0)
+                    {
+                        continue;
+                    }
+                    const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, anchor.tag);
+                    const double cal_dmin = cal ? cal->d_min : pload->uwb_range_min;
+                    const double cal_dmax = cal ? cal->d_max : pload->uwb_range_max;
+                    if (anchor.range < cal_dmin || anchor.range > cal_dmax)
+                    {
+                        continue;
+                    }
+
+                    const int64_t t_range_ns = static_cast<int64_t>(
+                        anchor.time_ns > 0 ? anchor.time_ns : range.time_ns);
+
+                    PVA pva_use = gi_kf.getPVA();
+                    if (pload->uwb_time_align_enable && t_range_ns > 0)
+                    {
+                        PVA pva_interp;
+                        if (uwb_pva_history_.interp(t_range_ns, pva_interp))
+                        {
+                            pva_use = pva_interp;
+                        }
+                    }
+
+                    const Eigen::Vector3d anchor_rad =
+                        RangeMeasurementModel::normalizeAnchorBlh(anchor.position);
+                    const Eigen::Vector3d anchor_ecef = Earth::blh2ecef(anchor_rad);
+                    uwb_anchor_vel_.add(anchor.tag, t_range_ns, anchor_ecef);
+                    Eigen::Vector3d v_anchor = Eigen::Vector3d::Zero();
+                    if (!uwb_anchor_vel_.velocity(anchor.tag, t_range_ns, v_anchor))
+                    {
+                        v_anchor.setZero();
+                    }
+
+                    RangeModelResult model_r;
+                    const bool have_model_r = RangeMeasurementModel::predict(
+                        pva_use, anchor_rad, pload->uwb_lever_arm, model_r);
+                    double v_r = 0.0;
+                    double elev = 0.0;
+                    if (have_model_r)
+                    {
+                        const Eigen::Vector3d v_tag_ecef = Earth::cne(pva_use.pos) * pva_use.vel;
+                        v_r = model_r.u_ecef.dot(v_tag_ecef - v_anchor);
+                        elev = model_r.elev;
+                    }
+
+                    if (!range_update_enabled_ || !have_model_r)
+                    {
+                        continue;
+                    }
+
+                    const double b_init = cal ? cal->b_init : 0.0;
+                    const double s_cal = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
+                    const double k_i = cal ? cal->k_cal : 0.0;
+                    const double tau = range_calib_table_.hasTau() ? range_calib_table_.tau()
+                                                                    : pload->uwb_tau_init;
+                    const bool online = pload->uwb_online_bias_enable ||
+                                        pload->uwb_online_scale_enable;
+                    range_bias_estimator_.ensureLink(anchor.tag, b_init, s_cal, t_range_ns);
+
+                    double b_used = b_init;
+                    double s_used = s_cal;
+                    double d_corr = 0.0;
+                    if (online)
+                    {
+                        const RangeBiasState *bst = range_bias_estimator_.find(anchor.tag);
+                        if (bst != nullptr)
+                        {
+                            b_used = bst->bTotal();
+                            s_used = (bst->sTotal() > 1e-6) ? bst->sTotal() : 1.0;
+                        }
+                        d_corr = range_bias_estimator_.correctedRange(
+                            anchor.tag, anchor.range, tau, v_r, elev, k_i);
+                    }
+                    else
+                    {
+                        d_corr = (anchor.range - b_init - tau * v_r - k_i * elev) / s_cal;
+                    }
+
+                    RangeModelResult model_cur;
+                    const bool have_model_cur = RangeMeasurementModel::predict(
+                        gi_kf.getPVA(), anchor_rad, pload->uwb_lever_arm, model_cur);
+                    double pos_var_los = 0.0;
+                    if (have_model_cur)
+                    {
+                        const Eigen::Matrix3d P_ned = gi_kf.getPositionCovarianceNed();
+                        pos_var_los = model_cur.u_ned.transpose() * P_ned * model_cur.u_ned;
+                    }
+
+                    RangeGateRecoveryState &grs = gate_recovery_[anchor.tag];
+                    const bool recovery_mode = (grs.recovery_left > 0);
+
+                    BatchCtx c;
+                    c.anchor_id = anchor.tag;
+                    c.t_range_ns = t_range_ns;
+                    c.range_raw = anchor.range;
+                    c.d_corr = d_corr;
+                    c.b_used = b_used;
+                    c.s_used = s_used;
+                    c.tau = tau;
+                    c.v_r = v_r;
+                    c.elev = elev;
+                    c.k_i = k_i;
+                    c.d_pred = have_model_cur ? model_cur.d_pred : model_r.d_pred;
+                    c.pos_var_los = pos_var_los;
+                    c.have_model = have_model_cur;
+                    c.recovery_mode = recovery_mode;
+
+                    if (pload->uwb_consistency_enable && !recovery_mode)
+                    {
+                        if (!have_model_cur)
+                        {
+                            continue;
+                        }
+                        const RangeConsistencyResult cr = range_checker_.check(
+                            anchor.tag, t_range_ns, d_corr, model_cur.d_pred,
+                            pload->uwb_range_sigma, pload->uwb_range_gate);
+                        c.consistency_weight = cr.weight;
+                        c.consistency_reason = cr.reason;
+                        c.consistency_pass = cr.accept;
+                        c.residual = cr.residual;
+                        c.d_pred = model_cur.d_pred;
+                    }
+                    else if (recovery_mode)
+                    {
+                        c.consistency_weight = pload->uwb_gate_recovery_weight;
+                        c.consistency_reason = 4;
+                    }
+
+                    c.item.anchor_id = anchor.tag;
+                    c.item.range_corr = d_corr;
+                    c.item.anchor_blh = anchor.position;
+                    c.item.sigma = pload->uwb_range_sigma;
+                    c.item.pre_weight = c.consistency_weight;
+                    c.item.gate = recovery_mode ? pload->uwb_gate_recovery_gate
+                                                : pload->uwb_range_gate;
+                    c.item.use_igg = pload->uwb_igg_enable;
+                    c.item.igg_k0 = pload->uwb_igg_k0;
+                    c.item.igg_k1 = pload->uwb_igg_k1;
+                    c.item.gate_used = c.item.gate;
+                    ctxs.push_back(c);
+                }
+
+                std::vector<RangeBatchItem> items;
+                std::vector<int> item_ctx;
+                for (int i = 0; i < static_cast<int>(ctxs.size()); ++i)
+                {
+                    if (ctxs[i].consistency_pass)
+                    {
+                        items.push_back(ctxs[i].item);
+                        item_ctx.push_back(i);
+                    }
+                }
+
+                RangeBatchOptions bopt;
+                bopt.lever_arm_body = pload->uwb_lever_arm;
+                bopt.decouple_attitude = pload->uwb_decouple_attitude;
+                bopt.project_observable = false;
+                if (pload->uwb_project_observable && !items.empty())
+                {
+                    Eigen::MatrixXd U(3, items.size());
+                    int nc = 0;
+                    for (const auto &it : items)
+                    {
+                        RangeModelResult m;
+                        if (RangeMeasurementModel::predict(
+                                gi_kf.getPVA(),
+                                RangeMeasurementModel::normalizeAnchorBlh(it.anchor_blh),
+                                pload->uwb_lever_arm, m))
+                        {
+                            U.col(nc++) = m.u_ned;
+                        }
+                    }
+                    if (nc > 0)
+                    {
+                        U.conservativeResize(3, nc);
+                        // 3x3 投影：G = U Uᵀ 的列空间就是 LOS 张成的可观测子空间。
+                        // P_obs = G · G⁺（伪逆自动处理 rank 1/2 退化）。
+                        const Eigen::Matrix3d G = U * U.transpose();
+                        const Eigen::Matrix3d P_obs =
+                            G * G.completeOrthogonalDecomposition().pseudoInverse();
+                        bopt.P_obs = 0.5 * (P_obs + P_obs.transpose());
+                        bopt.project_observable = true;
+                    }
+                }
+
+                gi_kf.rangeBatchUpdateCompensated(items, bopt);
+
+                for (size_t k = 0; k < items.size(); ++k)
+                {
+                    ctxs[item_ctx[k]].item = items[k];
+                }
+
+                for (auto &c : ctxs)
+                {
+                    RangeBatchItem &it = c.item;
+                    const bool accepted = c.consistency_pass && it.accepted;
+                    const int reason = c.consistency_pass ? it.reject_reason
+                                                          : 10 + c.consistency_reason;
+
+                    RangeGateRecoveryState &grs = gate_recovery_[c.anchor_id];
+                    if (pload->uwb_gate_recovery_enable)
+                    {
+                        const bool rejected_by_gate = !accepted &&
+                            (reason == 1 || reason == 11);
+                        if (rejected_by_gate)
+                        {
+                            grs.reject_streak++;
+                            grs.recent_res.push_back(c.consistency_pass ? it.residual : c.residual);
+                            while (grs.recent_res.size() > 5)
+                            {
+                                grs.recent_res.pop_front();
+                            }
+                        }
+                        else if (accepted)
+                        {
+                            grs.reject_streak = 0;
+                            grs.recent_res.clear();
+                        }
+
+                        if (c.recovery_mode)
+                        {
+                            if (grs.recovery_left > 0)
+                            {
+                                grs.recovery_left--;
+                            }
+                        }
+                        else if (grs.reject_streak >= pload->uwb_gate_recovery_frames &&
+                                 grs.recent_res.size() >= 3)
+                        {
+                            bool same_sign = true;
+                            const double s0 = (grs.recent_res.front() >= 0.0) ? 1.0 : -1.0;
+                            for (double r : grs.recent_res)
+                            {
+                                if ((r >= 0.0 ? 1.0 : -1.0) != s0)
+                                {
+                                    same_sign = false;
+                                    break;
+                                }
+                            }
+                            std::vector<double> tmp(grs.recent_res.begin(), grs.recent_res.end());
+                            std::sort(tmp.begin(), tmp.end());
+                            const double med = tmp[tmp.size() / 2];
+                            if (same_sign && std::fabs(med) < pload->uwb_gate_recovery_gate)
+                            {
+                                grs.recovery_left = pload->uwb_gate_recovery_duration;
+                                grs.reject_streak = 0;
+                                grs.recent_res.clear();
+                            }
+                        }
+                    }
+
+                    const bool online = pload->uwb_online_bias_enable ||
+                                        pload->uwb_online_scale_enable;
+                    if (online && accepted && c.have_model)
+                    {
+                        range_bias_estimator_.update(c.anchor_id, c.t_range_ns,
+                                                     c.d_pred, c.range_raw, c.tau, c.v_r,
+                                                     c.elev, c.k_i, pload->uwb_range_sigma,
+                                                     c.pos_var_los, observable_b, observable_s);
+                    }
+
+                    if (uwb_logger_ready_)
+                    {
+                        const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
+                        std::vector<double> row;
+                        row.reserve(19);
+                        row.push_back(static_cast<double>(c.t_range_ns));
+                        row.push_back(static_cast<double>(pload->uwb_self_id));
+                        row.push_back(static_cast<double>(c.anchor_id));
+                        row.push_back(c.range_raw);
+                        row.push_back(c.d_pred);
+                        row.push_back(c.d_corr);
+                        row.push_back(c.b_used);
+                        row.push_back(c.s_used);
+                        row.push_back(c.tau);
+                        row.push_back(c.v_r);
+                        row.push_back(c.elev);
+                        row.push_back(c.consistency_pass ? it.residual : c.residual);
+                        row.push_back(it.gate_used);
+                        row.push_back(it.gamma);
+                        row.push_back(accepted ? 1.0 : 0.0);
+                        row.push_back(static_cast<double>(reason));
+                        row.push_back(std::sqrt(pos_sigma(0) * pos_sigma(0) +
+                                                 pos_sigma(1) * pos_sigma(1)));
+                        row.push_back(c.consistency_weight);
+                        row.push_back(static_cast<double>(c.consistency_reason));
+                        uwb_logger_.logRange(row);
+
+                        if (online)
+                        {
+                            const RangeBiasState *bst = range_bias_estimator_.find(c.anchor_id);
+                            if (bst != nullptr)
+                            {
+                                std::vector<double> brow;
+                                brow.reserve(12);
+                                brow.push_back(static_cast<double>(c.t_range_ns));
+                                brow.push_back(static_cast<double>(c.anchor_id));
+                                brow.push_back(bst->b_init);
+                                brow.push_back(bst->delta_b);
+                                brow.push_back(bst->bTotal());
+                                brow.push_back(bst->s_cal);
+                                brow.push_back(bst->delta_s);
+                                brow.push_back(bst->sTotal());
+                                brow.push_back(bst->p_bb);
+                                brow.push_back(bst->p_ss);
+                                brow.push_back(observable_b ? 1.0 : 0.0);
+                                brow.push_back(observable_s ? 1.0 : 0.0);
+                                uwb_logger_.logBias(brow);
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
             for (auto &anchor : range.anchors)
             {
                 // printf("range_data: %d, %f,%f,%f, %f\n", anchor.tag, anchor.range, anchor.position(0), anchor.position(1), anchor.position(2));
@@ -1428,6 +1774,7 @@ void KfNav::gnss_ins_thread()
                     }
                 }
             }
+            } // else: 逐锚点路径
         }
 
         // range 更新后再覆盖同一历元快照，供后续 range 插值使用。

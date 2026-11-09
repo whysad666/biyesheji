@@ -65,3 +65,35 @@ struct RangeUpdateDebug {
     bool accepted = false;
     int reject_reason = 0; // 0=accepted, 1=gate, 2=geometry/invalid, 3=other
 };
+
+/**
+ * @brief 批量测距更新中的单条链路。
+ *
+ * 主滤波只做一次联合更新；预处理（时间对齐、b/s 修正、一致性）在 KfNav 完成。
+ */
+struct RangeBatchItem {
+    int anchor_id = -1;
+    double range_corr = 0.0;          // 已完成 b/s/tau 修正的距离
+    Eigen::Vector3d anchor_blh = Eigen::Vector3d::Zero();
+    double sigma = 5.0;
+    double pre_weight = 1.0;          // R_eff = R / pre_weight
+    double gate = 40.0;               // 该链路硬门限
+    bool use_igg = false;
+    double igg_k0 = 1.5;
+    double igg_k1 = 3.0;
+
+    // 输出
+    double d_pred = 0.0;
+    double residual = 0.0;
+    double gamma = 1.0;
+    double gate_used = 0.0;
+    bool accepted = false;
+    int reject_reason = 0;            // 0=accepted, 1=gate/IGG, 2=invalid
+};
+
+struct RangeBatchOptions {
+    Eigen::Vector3d lever_arm_body = Eigen::Vector3d::Zero();
+    bool decouple_attitude = false;
+    bool project_observable = false;
+    Eigen::Matrix3d P_obs = Eigen::Matrix3d::Identity();
+};

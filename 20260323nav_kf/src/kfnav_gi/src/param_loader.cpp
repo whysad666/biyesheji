@@ -90,6 +90,9 @@ bool ParamLoader::load(const std::string &filename) {
     // UWB 测距补偿参数（Phase 1：只加载；uwb_comp_enable=false 时行为不变）
     // ------------------------------------------------------------------
     uwb_comp_enable = config["uwb_comp_enable"].as<bool>(false);
+    uwb_batch_update = config["uwb_batch_update"].as<bool>(false);
+    uwb_project_observable = config["uwb_project_observable"].as<bool>(false);
+    uwb_project_epsilon = config["uwb_project_epsilon"].as<double>(1.0e-6);
     uwb_self_id = config["uwb_self_id"].as<int>(-1);
     uwb_lever_arm = ParamCommon::getVector3d(config["uwb_lever_arm"], Eigen::Vector3d::Zero());
     uwb_calib_file = config["uwb_calib_file"].as<std::string>("");
@@ -153,6 +156,9 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_debug_dir = config["uwb_debug_dir"].as<std::string>("");
 
     std::cout << " -- uwb_comp_enable        :" << uwb_comp_enable << std::endl;
+    std::cout << " -- uwb_batch_update       :" << uwb_batch_update << std::endl;
+    std::cout << " -- uwb_project_observable :" << uwb_project_observable
+              << " (epsilon " << uwb_project_epsilon << ")" << std::endl;
     std::cout << " -- uwb_self_id            :" << uwb_self_id << std::endl;
     std::cout << " -- uwb_lever_arm [m,FRD]  :" << uwb_lever_arm.transpose() << std::endl;
     std::cout << " -- uwb_calib_file         :" << uwb_calib_file << std::endl;

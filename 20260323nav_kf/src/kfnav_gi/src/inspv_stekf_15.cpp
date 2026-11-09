@@ -452,6 +452,140 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     }
 }
 
+void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem> &items,
+                                                     const RangeBatchOptions &opt) {
+    if (items.empty()) {
+        return;
+    }
+
+    struct Row {
+        int item = -1;
+        double z = 0.0;
+        Eigen::MatrixXd h;
+        double r = 1.0;
+    };
+    std::vector<Row> rows;
+    rows.reserve(items.size());
+
+    for (auto &it : items) {
+        it.accepted = false;
+        it.reject_reason = 0;
+        it.gamma = 1.0;
+        it.gate_used = it.gate;
+    }
+
+    // 逐行预处理：模型、硬门限、R。
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        RangeBatchItem &it = items[i];
+        if (!std::isfinite(it.range_corr) || it.range_corr <= 0.0) {
+            it.reject_reason = 2;
+            continue;
+        }
+        const Eigen::Vector3d anchor_rad = RangeMeasurementModel::normalizeAnchorBlh(it.anchor_blh);
+        RangeModelResult model;
+        if (!RangeMeasurementModel::predict(pvacur_, anchor_rad, opt.lever_arm_body, model)) {
+            it.reject_reason = 2;
+            continue;
+        }
+        Eigen::MatrixXd Hrow = Eigen::MatrixXd::Zero(1, StateDim);
+        if (!RangeMeasurementModel::buildPositionJacobian(pvacur_, model, Hrow, P_ID)) {
+            it.reject_reason = 2;
+            continue;
+        }
+        const double Z = model.d_pred - it.range_corr;
+        it.d_pred = model.d_pred;
+        it.residual = Z;
+        if (std::fabs(Z) > it.gate) {
+            it.reject_reason = 1;
+            continue;
+        }
+        const double w = std::max(0.05, std::min(1.0, it.pre_weight));
+        const double sigma_eff = it.sigma / std::sqrt(w);
+        Row row;
+        row.item = i;
+        row.z = Z;
+        row.h = Hrow;
+        row.r = sigma_eff * sigma_eff;
+        rows.push_back(row);
+    }
+    if (rows.empty()) {
+        return;
+    }
+
+    // 联合 IGG：先用 H P Hᵀ + R 的对角线计算标准化残差。
+    Eigen::MatrixXd Hall(rows.size(), StateDim);
+    Eigen::MatrixXd Zall(rows.size(), 1);
+    Eigen::MatrixXd Rall = Eigen::MatrixXd::Zero(rows.size(), rows.size());
+    for (size_t k = 0; k < rows.size(); ++k) {
+        Hall.row(k) = rows[k].h.row(0);
+        Zall(k, 0) = rows[k].z;
+        Rall(k, k) = rows[k].r;
+    }
+    const Eigen::MatrixXd S = Hall * Cov_ * Hall.transpose() + Rall;
+
+    std::vector<Row> kept;
+    kept.reserve(rows.size());
+    for (size_t k = 0; k < rows.size(); ++k) {
+        RangeBatchItem &it = items[rows[k].item];
+        double gamma = 1.0;
+        if (it.use_igg) {
+            const double s_ii = S(k, k);
+            if (std::isfinite(s_ii) && s_ii > 0.0) {
+                const double v = std::fabs(rows[k].z) / std::sqrt(s_ii);
+                if (v <= it.igg_k0) {
+                    gamma = 1.0;
+                } else if (v < it.igg_k1) {
+                    const double denom = std::max(1e-9, it.igg_k1 - it.igg_k0);
+                    gamma = (it.igg_k0 / v) * std::pow((it.igg_k1 - v) / denom, 2.0);
+                    gamma = std::min(1.0, std::max(1e-6, gamma));
+                } else {
+                    gamma = 1e12;
+                }
+            }
+        }
+        it.gamma = gamma;
+        if (gamma >= 1e6) {
+            it.reject_reason = 1;
+            continue;
+        }
+        rows[k].r *= gamma;
+        kept.push_back(rows[k]);
+    }
+    if (kept.empty()) {
+        return;
+    }
+
+    const int m = static_cast<int>(kept.size());
+    Eigen::MatrixXd H(m, StateDim);
+    Eigen::MatrixXd Z(m, 1);
+    Eigen::MatrixXd R = Eigen::MatrixXd::Zero(m, m);
+    for (int k = 0; k < m; ++k) {
+        H.row(k) = kept[k].h.row(0);
+        Z(k, 0) = kept[k].z;
+        R(k, k) = kept[k].r;
+    }
+
+    Eigen::MatrixXd K = Cov_ * H.transpose() * (H * Cov_ * H.transpose() + R).inverse();
+    if (opt.decouple_attitude) {
+        K.block<3, 1>(PHI_ID, 0).setZero();
+    }
+    if (opt.project_observable) {
+        K.block<3, 1>(P_ID, 0) = opt.P_obs * K.block<3, 1>(P_ID, 0);
+    }
+
+    dx_ = dx_ + K * (Z - H * dx_);
+    const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(StateDim, StateDim) - K * H;
+    Cov_ = I * Cov_ * I.transpose() + K * R * K.transpose();
+
+    checkCov();
+    stateFeedback();
+
+    for (const auto &row : kept) {
+        items[row.item].accepted = true;
+        items[row.item].reject_reason = 0;
+    }
+}
+
 Eigen::Matrix3d InsPvStekf15states::getPositionCovarianceNed() const {
     const Eigen::Matrix3d P_blh = Cov_.block<3, 3>(P_ID, P_ID);
     const Eigen::Matrix3d DR = Earth::DR(pvacur_.pos);

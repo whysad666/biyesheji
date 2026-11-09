@@ -51,6 +51,15 @@ public:
     void rangeUpdateCompensated(const double &range_corr, const Eigen::Vector3d &anchor_blh,
         const RangeUpdateOptions &opt, RangeUpdateDebug *dbg = nullptr);
 
+    /**
+     * @brief 同一历元所有锚点的联合测距更新。
+     *
+     * 逐行硬门限 + 联合 IGG（基于 H P Hᵀ + R 的对角线），一次 EKF 更新；
+     * 可选姿态解耦和可观测子空间投影。
+     */
+    void rangeBatchUpdateCompensated(std::vector<RangeBatchItem> &items,
+                                     const RangeBatchOptions &opt);
+
     // 位置误差协方差对应的 NED 标准差（m）。
     Eigen::Vector3d getPositionSigmaNed() const;
 

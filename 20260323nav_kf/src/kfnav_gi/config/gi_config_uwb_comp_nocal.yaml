@@ -32,6 +32,9 @@ gnss_pos_std: [1.5,1.5,2.5]
 # 杆臂 l = p_UWB - p_IMU，body FRD：+x 前、+y 右、+z 下，单位 m
 # ------------------------------------------------------------------
 uwb_comp_enable: true
+uwb_batch_update: false
+uwb_project_observable: false
+uwb_project_epsilon: 1.0e-6
 uwb_self_id: 156
 uwb_lever_arm: [0.0, 0.0, 0.0]   # TODO: 填入实测值
 uwb_calib_file: ""
