@@ -99,6 +99,7 @@ bool ParamLoader::load(const std::string &filename) {
 
     // 新键缺失时回退到旧的 range_std，保证旧配置可复现。
     uwb_range_sigma = config["uwb_range_sigma"].as<double>(range_std[0] > 0.0 ? range_std[0] : 0.5);
+    uwb_range_corr_rho = config["uwb_range_corr_rho"].as<double>(0.0);
     uwb_range_gate = config["uwb_range_gate"].as<double>(range_std[1] > 0.0 ? range_std[1] : 5.0);
     uwb_init_gate = config["uwb_init_gate"].as<double>(5.0);
     uwb_range_min = config["uwb_range_min"].as<double>(1.0);
@@ -162,7 +163,8 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- uwb_self_id            :" << uwb_self_id << std::endl;
     std::cout << " -- uwb_lever_arm [m,FRD]  :" << uwb_lever_arm.transpose() << std::endl;
     std::cout << " -- uwb_calib_file         :" << uwb_calib_file << std::endl;
-    std::cout << " -- uwb_range_sigma/gate   :" << uwb_range_sigma << " / " << uwb_range_gate << std::endl;
+    std::cout << " -- uwb_range_sigma/gate   :" << uwb_range_sigma << " / " << uwb_range_gate
+              << " (corr_rho " << uwb_range_corr_rho << ")" << std::endl;
     std::cout << " -- uwb_init_gate          :" << uwb_init_gate << std::endl;
     std::cout << " -- uwb_range_min/max      :" << uwb_range_min << " / " << uwb_range_max << std::endl;
     std::cout << " -- uwb_gate_adaptive      :" << uwb_gate_adaptive

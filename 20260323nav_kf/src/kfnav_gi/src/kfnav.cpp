@@ -1298,6 +1298,10 @@ void KfNav::gnss_ins_thread()
                 RangeBatchOptions bopt;
                 bopt.lever_arm_body = pload->uwb_lever_arm;
                 bopt.decouple_attitude = pload->uwb_decouple_attitude;
+                bopt.use_adaptive_gate = pload->uwb_gate_adaptive;
+                bopt.gate_nsigma = pload->uwb_gate_nsigma;
+                bopt.gate_max = pload->uwb_gate_max;
+                bopt.corr_rho = pload->uwb_range_corr_rho;
                 bopt.project_observable = false;
                 if (pload->uwb_project_observable && !items.empty())
                 {

@@ -43,13 +43,14 @@ uwb_calib_file: "/home/whysad/实验数据处理/nav_outputs/uwb_comp/offline_ca
 # Phase 4b：安全门限保持 40 m（与历史 G1 一致），否则 GNSS 关闭后滤波器
 # 一旦漂出 15 m 就会被永久锁死；异常帧交给距离率/中位数一致性检查。
 uwb_range_sigma: 5.0
+uwb_range_corr_rho: 0.5
 uwb_range_gate: 40.0
 uwb_init_gate: 5.0
 uwb_range_min: 1.0
 uwb_range_max: 300.0
-uwb_gate_adaptive: false
+uwb_gate_adaptive: true
 uwb_gate_nsigma: 3.0
-uwb_gate_max: 30.0
+uwb_gate_max: 200.0
 uwb_use_attitude_jacobian: false
 uwb_decouple_attitude: true
 uwb_gate_recovery_enable: true

@@ -67,6 +67,7 @@ public:
     std::string uwb_calib_file;          // 离线标定表 CSV；空表示不使用
 
     double uwb_range_sigma;              // R 的 sigma，m
+    double uwb_range_corr_rho;           // 批量 R 的共模相关系数，0=独立
     double uwb_range_gate;               // RUN 安全门限，m
     double uwb_init_gate;                // 动态初始化中位数门限，m
     double uwb_range_min;                // 有效距离下限，m

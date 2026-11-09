@@ -462,7 +462,8 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
         int item = -1;
         double z = 0.0;
         Eigen::MatrixXd h;
-        double r = 1.0;
+        double sigma = 1.0;   // 已按 pre_weight 放大
+        double gamma = 1.0;
     };
     std::vector<Row> rows;
     rows.reserve(items.size());
@@ -474,7 +475,7 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
         it.gate_used = it.gate;
     }
 
-    // 逐行预处理：模型、硬门限、R。
+    // 逐行预处理：模型、Z、sigma；门限推迟到联合 S 之后（自适应门限需要 S_ii）。
     for (int i = 0; i < static_cast<int>(items.size()); ++i) {
         RangeBatchItem &it = items[i];
         if (!std::isfinite(it.range_corr) || it.range_corr <= 0.0) {
@@ -495,43 +496,85 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
         const double Z = model.d_pred - it.range_corr;
         it.d_pred = model.d_pred;
         it.residual = Z;
-        if (std::fabs(Z) > it.gate) {
-            it.reject_reason = 1;
-            continue;
-        }
         const double w = std::max(0.05, std::min(1.0, it.pre_weight));
-        const double sigma_eff = it.sigma / std::sqrt(w);
         Row row;
         row.item = i;
         row.z = Z;
         row.h = Hrow;
-        row.r = sigma_eff * sigma_eff;
+        row.sigma = it.sigma / std::sqrt(w);
         rows.push_back(row);
     }
     if (rows.empty()) {
         return;
     }
 
-    // 联合 IGG：先用 H P Hᵀ + R 的对角线计算标准化残差。
-    Eigen::MatrixXd Hall(rows.size(), StateDim);
-    Eigen::MatrixXd Zall(rows.size(), 1);
-    Eigen::MatrixXd Rall = Eigen::MatrixXd::Zero(rows.size(), rows.size());
-    for (size_t k = 0; k < rows.size(); ++k) {
-        Hall.row(k) = rows[k].h.row(0);
-        Zall(k, 0) = rows[k].z;
-        Rall(k, k) = rows[k].r;
-    }
-    const Eigen::MatrixXd S = Hall * Cov_ * Hall.transpose() + Rall;
+    auto buildHZ = [&](const std::vector<Row> &rr, Eigen::MatrixXd &H, Eigen::MatrixXd &Z) {
+        H = Eigen::MatrixXd::Zero(static_cast<int>(rr.size()), StateDim);
+        Z = Eigen::MatrixXd::Zero(static_cast<int>(rr.size()), 1);
+        for (size_t k = 0; k < rr.size(); ++k) {
+            H.row(k) = rr[k].h.row(0);
+            Z(k, 0) = rr[k].z;
+        }
+    };
+    auto buildR = [&](const std::vector<Row> &rr) {
+        const int n = static_cast<int>(rr.size());
+        Eigen::MatrixXd R = Eigen::MatrixXd::Zero(n, n);
+        const double rho = std::max(0.0, std::min(0.95, opt.corr_rho));
+        for (int a = 0; a < n; ++a) {
+            R(a, a) = rr[a].sigma * rr[a].sigma;
+            for (int b = 0; b < n; ++b) {
+                if (a != b) {
+                    R(a, b) = rho * rr[a].sigma * rr[b].sigma;
+                }
+            }
+        }
+        return R;
+    };
 
-    std::vector<Row> kept;
-    kept.reserve(rows.size());
+    // 第一轮：逐行硬门限 / 自适应门限（用联合 S 的对角线）。
+    Eigen::MatrixXd H0, Z0;
+    buildHZ(rows, H0, Z0);
+    const Eigen::MatrixXd R0 = buildR(rows);
+    const Eigen::MatrixXd S0 = H0 * Cov_ * H0.transpose() + R0;
+
+    std::vector<Row> gated;
+    gated.reserve(rows.size());
     for (size_t k = 0; k < rows.size(); ++k) {
         RangeBatchItem &it = items[rows[k].item];
+        double gate_used = it.gate;
+        if (opt.use_adaptive_gate && std::isfinite(S0(k, k)) && S0(k, k) > 0.0) {
+            double adaptive = opt.gate_nsigma * std::sqrt(S0(k, k));
+            if (opt.gate_max > 0.0) {
+                adaptive = std::min(adaptive, opt.gate_max);
+            }
+            gate_used = std::max(it.gate, adaptive);
+        }
+        it.gate_used = gate_used;
+        if (std::fabs(rows[k].z) > gate_used) {
+            it.reject_reason = 1;
+            continue;
+        }
+        gated.push_back(rows[k]);
+    }
+    if (gated.empty()) {
+        return;
+    }
+
+    // 第二轮：联合 IGG（相关 R 的对角线）。
+    Eigen::MatrixXd H1, Z1;
+    buildHZ(gated, H1, Z1);
+    const Eigen::MatrixXd R1 = buildR(gated);
+    const Eigen::MatrixXd S1 = H1 * Cov_ * H1.transpose() + R1;
+
+    std::vector<Row> kept;
+    kept.reserve(gated.size());
+    for (size_t k = 0; k < gated.size(); ++k) {
+        RangeBatchItem &it = items[gated[k].item];
         double gamma = 1.0;
         if (it.use_igg) {
-            const double s_ii = S(k, k);
+            const double s_ii = S1(k, k);
             if (std::isfinite(s_ii) && s_ii > 0.0) {
-                const double v = std::fabs(rows[k].z) / std::sqrt(s_ii);
+                const double v = std::fabs(gated[k].z) / std::sqrt(s_ii);
                 if (v <= it.igg_k0) {
                     gamma = 1.0;
                 } else if (v < it.igg_k1) {
@@ -548,21 +591,22 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
             it.reject_reason = 1;
             continue;
         }
-        rows[k].r *= gamma;
-        kept.push_back(rows[k]);
+        gated[k].gamma = gamma;
+        kept.push_back(gated[k]);
     }
     if (kept.empty()) {
         return;
     }
 
     const int m = static_cast<int>(kept.size());
-    Eigen::MatrixXd H(m, StateDim);
-    Eigen::MatrixXd Z(m, 1);
-    Eigen::MatrixXd R = Eigen::MatrixXd::Zero(m, m);
-    for (int k = 0; k < m; ++k) {
-        H.row(k) = kept[k].h.row(0);
-        Z(k, 0) = kept[k].z;
-        R(k, k) = kept[k].r;
+    Eigen::MatrixXd H, Z;
+    buildHZ(kept, H, Z);
+    Eigen::MatrixXd R = buildR(kept);
+    // IGG 权重按 sqrt(gamma) 左右缩放，保持相关阵 PSD。
+    for (int a = 0; a < m; ++a) {
+        for (int b = 0; b < m; ++b) {
+            R(a, b) *= std::sqrt(kept[a].gamma * kept[b].gamma);
+        }
     }
 
     Eigen::MatrixXd K = Cov_ * H.transpose() * (H * Cov_ * H.transpose() + R).inverse();

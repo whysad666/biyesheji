@@ -96,4 +96,12 @@ struct RangeBatchOptions {
     bool decouple_attitude = false;
     bool project_observable = false;
     Eigen::Matrix3d P_obs = Eigen::Matrix3d::Identity();
+
+    // 自适应门限：gate_used = max(item.gate, nσ·sqrt(S_ii))，再受 gate_max 限制。
+    bool use_adaptive_gate = false;
+    double gate_nsigma = 3.0;
+    double gate_max = 30.0;
+
+    // 共模相关：R_ij = rho · σ_i · σ_j（i≠j）。0 表示独立。
+    double corr_rho = 0.0;
 };
