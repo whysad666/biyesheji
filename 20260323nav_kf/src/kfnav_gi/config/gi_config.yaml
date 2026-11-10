@@ -30,68 +30,81 @@ range_std: [5,50,-1] # 分别表示测距传感器误差（用于设置滤波权
 gnss_pos_std: [0.5,0.5,1] #[m]
 
 # ------------------------------------------------------------------
-# UWB 测距补偿（Phase 1 骨架；默认全部关闭，保证旧配置行为不变）
-# 杆臂 l = p_UWB - p_IMU，body FRD：+x 前、+y 右、+z 下，单位 m
+# UWB 测距补偿
+# 默认全部关闭，保证旧配置行为不变。
+# 杆臂 l = p_UWB - p_IMU，body FRD：+x 前、+y 右、+z 下，单位 m。
 # ------------------------------------------------------------------
-uwb_comp_enable: false
-uwb_self_id: 156
-uwb_lever_arm: [0.0, 0.0, 0.0]
-uwb_calib_file: ""
+uwb_comp_enable: false          # 总开关；false 走原始 rangeUpdate 路径
+uwb_batch_update: false         # true：同一历元所有锚点联合更新；false：逐锚点
+uwb_project_observable: false   # 批量路径：测距增益投影到 LOS 可观测子空间
+uwb_project_epsilon: 1.0e-6     # 投影伪逆的秩阈值（相对；仅批量+投影时生效）
+uwb_self_id: 156                # 本机 UWB tag ID
+uwb_lever_arm: [0.0, 0.0, 0.0] # IMU 中心 -> UWB 相位中心，body FRD，m
+uwb_calib_file: ""              # 离线标定表 CSV；空=不用；动态初始化会覆盖
 
-uwb_range_sigma: 0.5
-uwb_range_gate: 5.0
-uwb_init_gate: 5.0
-uwb_range_min: 1.0
-uwb_range_max: 300.0
-uwb_gate_adaptive: true
-uwb_gate_nsigma: 3.0
-uwb_gate_max: 30.0
-uwb_use_attitude_jacobian: false
-uwb_decouple_attitude: false
-uwb_gate_recovery_enable: false
-uwb_gate_recovery_frames: 8
-uwb_gate_recovery_duration: 12
-uwb_gate_recovery_gate: 500.0
-uwb_gate_recovery_weight: 0.01
+# ----- 量测权重与门限 -----
+uwb_range_sigma: 0.5            # 测距 R 的 sigma，m
+uwb_range_corr_rho: 0.0         # 批量 R 的共模相关系数；0=各链路独立
+uwb_range_gate: 5.0             # 单帧安全门限，m
+uwb_init_gate: 5.0              # 动态初始化中位数门限，m
+uwb_range_min: 1.0              # 有效距离下限，m
+uwb_range_max: 300.0            # 有效距离上限，m
+uwb_gate_adaptive: true         # 自适应门限 max(gate, nσ√S)，防漂移后永久锁死
+uwb_gate_nsigma: 3.0            # 自适应门限倍数
+uwb_gate_max: 30.0              # 自适应门限上限，m
+uwb_use_attitude_jacobian: false # 预留：杆臂姿态偏导 H(phi)
+uwb_decouple_attitude: false    # true：测距更新不修正姿态（K 姿态行置零）
 
-uwb_time_align_enable: false
-uwb_dynamic_init_enable: false
-uwb_dynamic_init_start_offset: 0.0
-uwb_dynamic_init_duration: 40.0
-uwb_dynamic_init_min_samples: 300
-uwb_tau_init: 0.0
-uwb_tau_sigma_max: 0.05
-uwb_init_residual_std_max: 0.5
-uwb_init_cond_max: 1000
-uwb_init_half_tau_max: 0.02
-uwb_init_min_vr_std: 0.5
+# ----- 门限锁死恢复 -----
+uwb_gate_recovery_enable: false # 连续拒绝后进入软重捕窗口
+uwb_gate_recovery_frames: 8     # 连续拒绝多少帧后触发
+uwb_gate_recovery_duration: 12  # 恢复模式持续帧数
+uwb_gate_recovery_gate: 500.0   # 恢复模式门限，m
+uwb_gate_recovery_weight: 0.01  # 恢复模式 pre_weight（R 放大 1/w 倍）
 
+# ----- 时间对齐与动态初始化 -----
+uwb_time_align_enable: false    # 按 range 时间戳插值 PVA 计算 v_r/elev
+uwb_dynamic_init_enable: false  # true：在线估计每链路 b 与共享 τ
+uwb_dynamic_init_start_offset: 0.0 # CA 结束后延迟多少秒开始收集
+uwb_dynamic_init_duration: 40.0    # 收集窗口长度，s
+uwb_dynamic_init_min_samples: 300  # 每链路最少样本数
+uwb_tau_init: 0.0               # τ 初值/回退值，s
+uwb_tau_sigma_max: 0.05         # τ 标准差门限，s；超限则只保留 b
+uwb_init_residual_std_max: 0.5  # 初始化残差 std 门限，m
+uwb_init_cond_max: 1000         # 设计矩阵条件数门限
+uwb_init_half_tau_max: 0.02     # 前后半段 τ 差异门限，s
+uwb_init_min_vr_std: 0.5        # 半段 v_r 激励下限；低于则跳过 half-split
+
+# ----- 一致性检查（Phase 4b）-----
 uwb_consistency_enable: false
-uwb_consistency_rate_frames: 2
-uwb_consistency_rate_sigma: 3.0
-uwb_consistency_median_window: 7
-uwb_consistency_median_sigma: 2.0
-uwb_consistency_bias_weight: 0.5
+uwb_consistency_rate_frames: 2  # 距离率检查用 2-3 帧
+uwb_consistency_rate_sigma: 3.0 # 距离率门限倍数
+uwb_consistency_median_window: 7  # 残差中位数窗口
+uwb_consistency_median_sigma: 2.0 # 中位数门限倍数
+uwb_consistency_bias_weight: 0.5  # 持续偏差时的先验权重（R 放大）
 
+# ----- IGG-III 软降权（Phase 4a）-----
 uwb_igg_enable: false
-uwb_igg_k0: 1.5
-uwb_igg_k1: 3.0
+uwb_igg_k0: 1.5                 # |v|<=k0 不降权
+uwb_igg_k1: 3.0                 # |v|>=k1 视为粗差丢弃
 
+# ----- 在线 δb/δs（Phase 5b）-----
 uwb_online_bias_enable: false
 uwb_online_scale_enable: false
-uwb_q_b: 0.01
-uwb_q_s: 1.0e-4
-uwb_sigma_b0: 0.5
-uwb_sigma_s0: 0.01
-uwb_bias_clamp: 3.0
-uwb_scale_clamp: 0.05
+uwb_q_b: 0.01                   # δb 随机游走方差率，m²/s
+uwb_q_s: 1.0e-4                 # δs 随机游走方差率，1/s
+uwb_sigma_b0: 0.5               # δb 初值标准差，m
+uwb_sigma_s0: 0.01              # δs 初值标准差
+uwb_bias_clamp: 3.0             # |δb| 上限，m
+uwb_scale_clamp: 0.05           # |δs| 上限
 
-uwb_obs_min_anchors: 3
-uwb_obs_max_pos_sigma: 1.0
-uwb_obs_min_dpred_std: 2.0
-uwb_obs_cond_max: 100.0
-uwb_max_links: 32
-uwb_debug_dir: ""
+# ----- 可观测性门控 -----
+uwb_obs_min_anchors: 3          # 几何门控最少有效锚点数
+uwb_obs_max_pos_sigma: 1.0      # GNSS 门控要求水平位置 σ 上限，m
+uwb_obs_min_dpred_std: 2.0      # δs 可观测要求 d_pred 窗口 std 下限，m
+uwb_obs_cond_max: 100.0         # LOS 条件数上限
+uwb_max_links: 32               # 估计器链路数安全上限
+uwb_debug_dir: ""               # 调试 CSV 目录；空=关闭
 
 topic:
   imu: "/zh_origin"

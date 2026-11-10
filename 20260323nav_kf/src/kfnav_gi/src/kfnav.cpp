@@ -1324,8 +1324,10 @@ void KfNav::gnss_ins_thread()
                         // 3x3 投影：G = U Uᵀ 的列空间就是 LOS 张成的可观测子空间。
                         // P_obs = G · G⁺（伪逆自动处理 rank 1/2 退化）。
                         const Eigen::Matrix3d G = U * U.transpose();
-                        const Eigen::Matrix3d P_obs =
-                            G * G.completeOrthogonalDecomposition().pseudoInverse();
+                        Eigen::CompleteOrthogonalDecomposition<Eigen::Matrix3d> cod(G);
+                        cod.setThreshold(pload->uwb_project_epsilon *
+                                         std::max(1.0, G.norm()));
+                        const Eigen::Matrix3d P_obs = G * cod.pseudoInverse();
                         bopt.P_obs = 0.5 * (P_obs + P_obs.transpose());
                         bopt.project_observable = true;
                     }
