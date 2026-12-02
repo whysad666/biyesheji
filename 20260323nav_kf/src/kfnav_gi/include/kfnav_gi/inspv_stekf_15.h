@@ -66,6 +66,10 @@ public:
     // 位置误差协方差的 NED 3x3 块（m^2），供在线 bias 估计器计算视线方向方差。
     Eigen::Matrix3d getPositionCovarianceNed() const;
 
+    // 弱几何零空间软约束：V_null^T · δp_ned = 0，σ 越小越接近硬 ECKF。
+    // V_null 为 3×r（NED），r 为弱方向个数；内部转换为 BLH 位置误差状态。
+    void applyPositionNullSpaceConstraint(const Eigen::MatrixXd &V_null_ned, double sigma);
+
     void setAltitude(const double alti_measure);
 
     

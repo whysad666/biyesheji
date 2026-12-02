@@ -102,6 +102,12 @@ uwb_bias_p_ss_max: 1.0e-4        # P_ss 上限
 #           2=strict（未标定链路一律跳过；表为空时不生效）
 # 注意：strict 在 anchor 3 独占段会丢更新，长窗可能失锁，推荐 1。
 uwb_calib_gate: 0
+# 弱几何零空间软约束（ECKF 软版本）：V_null^T·δp_ned=0，R_c=sigma²I。
+# 只在 GNSS 不更新时施加；sigma 越小越接近硬约束，<=0 关闭。
+uwb_geom_constraint_enable: false
+uwb_geom_constraint_sigma: 2.0     # m；建议 0.5–5，不要设 0（硬约束易偏差）
+uwb_geom_constraint_sv_ratio: 0.05 # λ_i/λ_max 低于此值视为弱方向
+uwb_geom_constraint_rate_hz: 2.0   # 约束最大施加频率，Hz；避免 10 Hz 重复约束过强
 
 # ----- 可观测性门控 -----
 uwb_obs_min_anchors: 3           # 几何门控最少有效锚点数

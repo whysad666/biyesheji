@@ -619,7 +619,10 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
     Cov_ = I * Cov_ * I.transpose() + K * R * K.transpose();
 
     checkCov();
-    stateFeedback();
+    if (!opt.defer_feedback)
+    {
+        stateFeedback();
+    }
 
     for (const auto &row : kept) {
         items[row.item].accepted = true;
@@ -643,6 +646,27 @@ Eigen::Vector3d InsPvStekf15states::getPositionSigmaNed() const {
         sigma(i) = std::sqrt(std::max(0.0, P_ned(i, i)));
     }
     return sigma;
+}
+
+void InsPvStekf15states::applyPositionNullSpaceConstraint(
+    const Eigen::MatrixXd &V_null_ned, double sigma) {
+    if (V_null_ned.rows() == 3 && V_null_ned.cols() > 0 && sigma > 0.0) {
+        const int r = static_cast<int>(V_null_ned.cols());
+        const Eigen::Matrix3d DR = Earth::DR(pvacur_.pos);
+
+        // V_null^T · δp_ned = 0，δp_ned = DR · δp_blh。
+        Eigen::MatrixXd H = Eigen::MatrixXd::Zero(r, StateDim);
+        H.block(0, P_ID, r, 3) = V_null_ned.transpose() * DR;
+        Eigen::MatrixXd Z = Eigen::MatrixXd::Zero(r, 1);
+        Eigen::MatrixXd R = sigma * sigma * Eigen::MatrixXd::Identity(r, r);
+
+        if (H.allFinite() && R.allFinite()) {
+            EKFUpdate(Z, H, R);
+        }
+    }
+    // 调用方可能在 rangeBatchUpdateCompensated 里 defer_feedback，
+    // 无论是否真的加了约束，这里都要统一 feedback 一次。
+    stateFeedback();
 }
 
 // 批量测距更新
