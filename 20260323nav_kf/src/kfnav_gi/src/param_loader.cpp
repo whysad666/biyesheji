@@ -121,12 +121,12 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_dynamic_init_start_offset = config["uwb_dynamic_init_start_offset"].as<double>(0.0);
     uwb_dynamic_init_duration = config["uwb_dynamic_init_duration"].as<double>(40.0);
     uwb_dynamic_init_min_samples = config["uwb_dynamic_init_min_samples"].as<int>(300);
-    uwb_tau_init = config["uwb_tau_init"].as<double>(0.0);
-    uwb_tau_sigma_max = config["uwb_tau_sigma_max"].as<double>(0.05);
     uwb_init_residual_std_max = config["uwb_init_residual_std_max"].as<double>(0.5);
     uwb_init_cond_max = config["uwb_init_cond_max"].as<int>(1000);
-    uwb_init_half_tau_max = config["uwb_init_half_tau_max"].as<double>(0.02);
-    uwb_init_min_vr_std = config["uwb_init_min_vr_std"].as<double>(0.5);
+    uwb_init_est_scale = config["uwb_init_est_scale"].as<bool>(true);
+    uwb_init_min_dstd = config["uwb_init_min_dstd"].as<double>(2.0);
+    uwb_init_scale_sigma_max = config["uwb_init_scale_sigma_max"].as<double>(0.05);
+    uwb_init_scale_clamp = config["uwb_init_scale_clamp"].as<double>(0.05);
 
     uwb_consistency_enable = config["uwb_consistency_enable"].as<bool>(false);
     uwb_consistency_rate_frames = config["uwb_consistency_rate_frames"].as<int>(2);
@@ -147,11 +147,17 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_sigma_s0 = config["uwb_sigma_s0"].as<double>(0.01);
     uwb_bias_clamp = config["uwb_bias_clamp"].as<double>(3.0);
     uwb_scale_clamp = config["uwb_scale_clamp"].as<double>(0.05);
+    uwb_bias_freeze_cov = config["uwb_bias_freeze_cov"].as<bool>(true);
+    uwb_bias_p_bb_max = config["uwb_bias_p_bb_max"].as<double>(1.0);
+    uwb_bias_p_ss_max = config["uwb_bias_p_ss_max"].as<double>(1.0e-4);
+    uwb_calib_gate = config["uwb_calib_gate"].as<int>(0);
 
     uwb_obs_min_anchors = config["uwb_obs_min_anchors"].as<int>(3);
     uwb_obs_max_pos_sigma = config["uwb_obs_max_pos_sigma"].as<double>(1.0);
     uwb_obs_min_dpred_std = config["uwb_obs_min_dpred_std"].as<double>(2.0);
     uwb_obs_cond_max = config["uwb_obs_cond_max"].as<double>(100.0);
+    uwb_obs_geom_frames = config["uwb_obs_geom_frames"].as<int>(8);
+    uwb_obs_geom_max_gap = config["uwb_obs_geom_max_gap"].as<double>(0.5);
     uwb_max_links = config["uwb_max_links"].as<int>(32);
 
     uwb_debug_dir = config["uwb_debug_dir"].as<std::string>("");
@@ -180,18 +186,25 @@ bool ParamLoader::load(const std::string &filename) {
     std::cout << " -- uwb_dynamic_init       :" << uwb_dynamic_init_enable
               << " (offset " << uwb_dynamic_init_start_offset
               << " s, duration " << uwb_dynamic_init_duration << " s, min_samples "
-              << uwb_dynamic_init_min_samples << ", half_tau_max "
-              << uwb_init_half_tau_max << ", min_vr_std " << uwb_init_min_vr_std
-              << ")" << std::endl;
+              << uwb_dynamic_init_min_samples << ", est_scale " << uwb_init_est_scale
+              << ", min_dstd " << uwb_init_min_dstd
+              << ", sigma_s_max " << uwb_init_scale_sigma_max
+              << ", s_clamp " << uwb_init_scale_clamp << ")" << std::endl;
     std::cout << " -- uwb_consistency/igg    :" << uwb_consistency_enable << " / " << uwb_igg_enable
               << " (bias_weight " << uwb_consistency_bias_weight << ")" << std::endl;
     std::cout << " -- uwb_online_bias/scale  :" << uwb_online_bias_enable << " / " << uwb_online_scale_enable
               << " (q_b " << uwb_q_b << ", sigma_b0 " << uwb_sigma_b0
-              << ", clamp " << uwb_bias_clamp << ")" << std::endl;
+              << ", clamp " << uwb_bias_clamp
+              << ", freeze_cov " << uwb_bias_freeze_cov
+              << ", p_bb_max " << uwb_bias_p_bb_max
+              << ", p_ss_max " << uwb_bias_p_ss_max
+              << ", calib_gate " << uwb_calib_gate << ")" << std::endl;
     std::cout << " -- uwb_obs_gate           : min_anchors " << uwb_obs_min_anchors
               << ", max_pos_sigma " << uwb_obs_max_pos_sigma
               << ", min_dpred_std " << uwb_obs_min_dpred_std
-              << ", cond_max " << uwb_obs_cond_max << std::endl;
+              << ", cond_max " << uwb_obs_cond_max
+              << ", geom_frames " << uwb_obs_geom_frames
+              << ", geom_max_gap " << uwb_obs_geom_max_gap << " s" << std::endl;
     std::cout << " -- uwb_debug_dir          :" << uwb_debug_dir << std::endl;
 
     if (uwb_comp_enable && uwb_self_id <= 0)

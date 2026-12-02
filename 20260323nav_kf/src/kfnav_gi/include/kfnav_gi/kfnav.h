@@ -150,6 +150,10 @@ private:
     bool range_update_enabled_ = true;
     int64_t dynamic_init_start_ns_ = 0;
     int64_t dynamic_init_duration_ns_ = 0;
+    // 几何可观测性连续帧计数：单帧闪开不算，GNSS 丢失后重新计数。
+    int obs_geom_streak_ = 0;
+    int64_t obs_geom_last_ns_ = 0;
+    bool obs_prev_gnss_ok_ = false;
     void finishDynamicInit();
     
 

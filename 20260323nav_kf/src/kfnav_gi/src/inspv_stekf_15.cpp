@@ -613,9 +613,6 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
     if (opt.decouple_attitude) {
         K.block<3, 1>(PHI_ID, 0).setZero();
     }
-    if (opt.project_observable) {
-        K.block<3, 1>(P_ID, 0) = opt.P_obs * K.block<3, 1>(P_ID, 0);
-    }
 
     dx_ = dx_ + K * (Z - H * dx_);
     const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(StateDim, StateDim) - K * H;

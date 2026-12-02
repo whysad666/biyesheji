@@ -21,6 +21,12 @@ void RangeBiasEstimator::ensureLink(int anchor_id, double b_init, double s_cal, 
         link.st.delta_s = 0.0;
         link.st.p_bb = cfg_.enable_b ? cfg_.sigma_b0 * cfg_.sigma_b0 : 0.0;
         link.st.p_ss = cfg_.enable_s ? cfg_.sigma_s0 * cfg_.sigma_s0 : 0.0;
+        if (cfg_.p_bb_max > 0.0) {
+            link.st.p_bb = std::min(link.st.p_bb, cfg_.p_bb_max);
+        }
+        if (cfg_.p_ss_max > 0.0) {
+            link.st.p_ss = std::min(link.st.p_ss, cfg_.p_ss_max);
+        }
         link.st.p_bs = 0.0;
         link.st.last_t_ns = t_ns;
         link.st.initialized = true;
@@ -59,16 +65,6 @@ void RangeBiasEstimator::update(int anchor_id, int64_t t_ns,
         (st.last_t_ns > 0 && t_ns > st.last_t_ns) ? static_cast<double>(t_ns - st.last_t_ns) * 1e-9 : 0.0;
     st.last_t_ns = t_ns;
 
-    // 随机游走预测：不可观测时只让协方差增长。
-    if (dt > 0.0) {
-        if (cfg_.enable_b) {
-            st.p_bb += cfg_.q_b * dt;
-        }
-        if (cfg_.enable_s) {
-            st.p_ss += cfg_.q_s * dt;
-        }
-    }
-
     // d_pred 窗口用于判断距离是否有变化（δs 可观测性）。
     link.dpred_hist.push_back(d_pred);
     const size_t keep = static_cast<size_t>(std::max(2, cfg_.dpred_window));
@@ -82,6 +78,28 @@ void RangeBiasEstimator::update(int anchor_id, int64_t t_ns,
     if (!cfg_.enable_s || dpredStd(anchor_id) < cfg_.min_dpred_std) {
         observable_s = false;
     }
+
+    // 随机游走预测：不可观时冻结对应方差（可配置），并设上限。
+    // 否则长时间冻结后 P_bb 持续增长，重新打开时单帧更新会大跳。
+    if (dt > 0.0) {
+        const bool prop_b = cfg_.enable_b &&
+                            (!cfg_.freeze_cov_when_unobservable || observable_b);
+        const bool prop_s = cfg_.enable_s &&
+                            (!cfg_.freeze_cov_when_unobservable || observable_s);
+        if (prop_b) {
+            st.p_bb += cfg_.q_b * dt;
+        }
+        if (prop_s) {
+            st.p_ss += cfg_.q_s * dt;
+        }
+        if (cfg_.p_bb_max > 0.0) {
+            st.p_bb = std::min(st.p_bb, cfg_.p_bb_max);
+        }
+        if (cfg_.p_ss_max > 0.0) {
+            st.p_ss = std::min(st.p_ss, cfg_.p_ss_max);
+        }
+    }
+
     if (!observable_b && !observable_s) {
         return;
     }
@@ -127,6 +145,12 @@ void RangeBiasEstimator::update(int anchor_id, int64_t t_ns,
     st.p_bb = std::max(0.0, P(0, 0));
     st.p_bs = 0.5 * (P(0, 1) + P(1, 0));
     st.p_ss = std::max(0.0, P(1, 1));
+    if (cfg_.p_bb_max > 0.0) {
+        st.p_bb = std::min(st.p_bb, cfg_.p_bb_max);
+    }
+    if (cfg_.p_ss_max > 0.0) {
+        st.p_ss = std::min(st.p_ss, cfg_.p_ss_max);
+    }
 }
 
 const RangeBiasState *RangeBiasEstimator::find(int anchor_id) const {

@@ -25,6 +25,10 @@ struct RangeBiasEstimatorConfig {
     double scale_clamp = 0.05; // 无量纲
     int dpred_window = 20;     // 判断 δs 是否有距离变化的窗口
     double min_dpred_std = 2.0; // m，低于此值时冻结 δs
+    // 不可观测时冻结协方差（不按 q_b/q_s 增长），避免重新打开时增益过大。
+    bool freeze_cov_when_unobservable = true;
+    double p_bb_max = 1.0;     // m^2；<=0 表示不限制
+    double p_ss_max = 1.0e-4;  // 无量纲^2；<=0 表示不限制
 };
 
 struct RangeBiasState {

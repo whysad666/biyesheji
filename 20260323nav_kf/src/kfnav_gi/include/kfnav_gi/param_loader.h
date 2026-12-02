@@ -90,12 +90,12 @@ public:
     double uwb_dynamic_init_start_offset; // CA 结束后延迟多少秒开始收集
     double uwb_dynamic_init_duration;    // s
     int uwb_dynamic_init_min_samples;    // 每链路最少样本数
-    double uwb_tau_init;                 // fallback 全局 tau，s
-    double uwb_tau_sigma_max;            // 动态初始化质量门限，s
     double uwb_init_residual_std_max;    // 动态初始化残差 std 门限，m
     int uwb_init_cond_max;               // 动态初始化设计矩阵条件数门限
-    double uwb_init_half_tau_max;        // 前后半段 tau 差异门限，s
-    double uwb_init_min_vr_std;          // 半段 v_r 激励下限；低于此值时跳过 half-split
+    bool uwb_init_est_scale;             // true：d_pred 变化足够时估计每链路 s
+    double uwb_init_min_dstd;            // 估计 s 所需 std(d_pred) 下限，m
+    double uwb_init_scale_sigma_max;     // sigma_s 门限；超限退化为只估 b
+    double uwb_init_scale_clamp;         // s 相对 1 的最大偏差（±）
 
     bool uwb_consistency_enable;
     int uwb_consistency_rate_frames;     // 2-3 帧距离率检查窗口
@@ -116,11 +116,17 @@ public:
     double uwb_sigma_s0;
     double uwb_bias_clamp;
     double uwb_scale_clamp;
+    bool uwb_bias_freeze_cov;            // 不可观时冻结 P_bb/P_ss（不按 q 增长）
+    double uwb_bias_p_bb_max;            // P_bb 上限，m²；<=0 不限制
+    double uwb_bias_p_ss_max;            // P_ss 上限；<=0 不限制
+    int uwb_calib_gate;                  // 0=off；1=prefer calibrated；2=strict
 
     int uwb_obs_min_anchors;
     double uwb_obs_max_pos_sigma;
     double uwb_obs_min_dpred_std;
     double uwb_obs_cond_max;             // LOS 几何条件数上限（N>=3 时启用）
+    int uwb_obs_geom_frames;             // geom_ok 需连续保持的帧数；单帧闪开不算
+    double uwb_obs_geom_max_gap;         // 连续帧最大间隔，s；超过则计数清零
     int uwb_max_links;                   // 估计器链路数量安全上限
 
     std::string uwb_debug_dir;           // 日志目录；空表示关闭

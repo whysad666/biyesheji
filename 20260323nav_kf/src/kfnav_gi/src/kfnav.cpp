@@ -600,12 +600,13 @@ void KfNav::finishDynamicInit()
     const bool ok = range_init_calibrator_.solve(
         result, message,
         pload->uwb_dynamic_init_min_samples,
-        pload->uwb_tau_sigma_max,
         pload->uwb_init_residual_std_max,
         pload->uwb_init_cond_max,
-        pload->uwb_init_half_tau_max,
-        pload->uwb_init_min_vr_std,
-        pload->uwb_init_gate);
+        pload->uwb_init_gate,
+        pload->uwb_init_est_scale,
+        pload->uwb_init_min_dstd,
+        pload->uwb_init_scale_sigma_max,
+        pload->uwb_init_scale_clamp);
 
     if (ok)
     {
@@ -621,13 +622,14 @@ void KfNav::finishDynamicInit()
             cal.b_init = kv.second.b;
             cal.sigma_b = kv.second.sigma_b;
             const RangeCalib *old = range_calib_table_.find(cal.self_id, cal.anchor_id);
-            cal.s_cal = old ? old->s_cal : 1.0;
+            cal.s_cal = kv.second.s;
             cal.k_cal = old ? old->k_cal : 0.0;
             cal.d_min = old ? old->d_min : pload->uwb_range_min;
             cal.d_max = old ? old->d_max : pload->uwb_range_max;
             range_calib_table_.upsert(cal);
         }
-        range_calib_table_.setTau(result.tau, result.sigma_tau);
+        // s/b 模型：τ 固定为 0，不再估计。
+        range_calib_table_.setTau(0.0, 0.0);
 
         if (!pload->uwb_debug_dir.empty())
         {
@@ -638,22 +640,16 @@ void KfNav::finishDynamicInit()
             }
         }
 
-        ROS_INFO_STREAM("UWB DYNAMIC_INIT PASSED: tau=" << result.tau
-                        << " s, sigma_tau=" << result.sigma_tau
-                        << " s, cond=" << result.cond
+        ROS_INFO_STREAM("UWB DYNAMIC_INIT PASSED (s/b model): cond=" << result.cond
                         << " residual_std=" << result.residual_std
-                        << " m, half_tau_diff=" << result.half_tau_diff
-                        << " s; " << message);
+                        << " m; " << message);
     }
     else
     {
         ROS_WARN_STREAM("UWB DYNAMIC_INIT FAILED: " << message
-                        << "; tau=" << result.tau
-                        << " s, sigma_tau=" << result.sigma_tau
-                        << " s, cond=" << result.cond
+                        << "; cond=" << result.cond
                         << " residual_std=" << result.residual_std
-                        << " m, half_tau_diff=" << result.half_tau_diff
-                        << " s; using fallback table/defaults");
+                        << " m; using fallback table/defaults");
     }
 
     for (const auto &kv : result.links)
@@ -662,6 +658,8 @@ void KfNav::finishDynamicInit()
                         << ": n=" << kv.second.n
                         << " b=" << kv.second.b
                         << " sigma_b=" << kv.second.sigma_b
+                        << " s=" << kv.second.s
+                        << " sigma_s=" << kv.second.sigma_s
                         << " res_std=" << kv.second.residual_std
                         << " ok=" << kv.second.ok);
     }
@@ -851,6 +849,8 @@ void KfNav::gnss_ins_thread()
                 ROS_WARN_STREAM("UWB calib table load failed: " << msg);
             }
         }
+        // s/b 模型：τ 固定 0，CSV 的 tau 列仅保留格式兼容，不参与解算。
+        range_calib_table_.setTau(0.0, 0.0);
 
         if (pload->uwb_dynamic_init_enable && is_range_using && is_gnss_using)
         {
@@ -903,14 +903,21 @@ void KfNav::gnss_ins_thread()
         bcfg.bias_clamp = pload->uwb_bias_clamp;
         bcfg.scale_clamp = pload->uwb_scale_clamp;
         bcfg.min_dpred_std = pload->uwb_obs_min_dpred_std;
+        bcfg.freeze_cov_when_unobservable = pload->uwb_bias_freeze_cov;
+        bcfg.p_bb_max = pload->uwb_bias_p_bb_max;
+        bcfg.p_ss_max = pload->uwb_bias_p_ss_max;
         range_bias_estimator_.configure(bcfg);
         ROS_INFO_STREAM("UWB online bias/scale: " << bcfg.enable_b << " / " << bcfg.enable_s
                         << ", q_b=" << bcfg.q_b << ", sigma_b0=" << bcfg.sigma_b0
                         << ", clamp=" << bcfg.bias_clamp
+                        << ", freeze_cov=" << bcfg.freeze_cov_when_unobservable
+                        << ", p_bb_max=" << bcfg.p_bb_max
                         << ", obs(min_anchors=" << pload->uwb_obs_min_anchors
                         << ", max_pos_sigma=" << pload->uwb_obs_max_pos_sigma
                         << ", min_dpred_std=" << pload->uwb_obs_min_dpred_std
-                        << ", cond_max=" << pload->uwb_obs_cond_max << ")");
+                        << ", cond_max=" << pload->uwb_obs_cond_max
+                        << ", geom_frames=" << pload->uwb_obs_geom_frames
+                        << ", geom_max_gap=" << pload->uwb_obs_geom_max_gap << ")");
     }
 
     while (ros::ok())
@@ -1062,9 +1069,40 @@ void KfNav::gnss_ins_thread()
             (pload->uwb_comp_enable ? (range_update_enabled_ || dynamic_init_active_)
                                     : is_range_using))
         {
+            // 标定门控：uwb_calib_gate 0=off；1=prefer（有已标定链路时跳过未标定）；
+            // 2=strict（未标定链路一律跳过）。几何门控与更新路径共用同一策略。
+            auto anchor_has_valid_calib = [&](const auto &a) -> bool {
+                const RangeCalib *c = range_calib_table_.find(pload->uwb_self_id, a.tag);
+                return c && a.range >= c->d_min && a.range <= c->d_max;
+            };
+            bool any_calib_link = false;
+            if (pload->uwb_calib_gate > 0)
+            {
+                for (const auto &a : range.anchors)
+                {
+                    if (anchor_has_valid_calib(a))
+                    {
+                        any_calib_link = true;
+                        break;
+                    }
+                }
+            }
+            auto skip_uncalibrated_link = [&](const RangeCalib *cal) -> bool {
+                if (pload->uwb_calib_gate == 2)
+                {
+                    return cal == nullptr && range_calib_table_.size() > 0;
+                }
+                if (pload->uwb_calib_gate == 1)
+                {
+                    return cal == nullptr && any_calib_link;
+                }
+                return false;
+            };
+
             // Phase 5 可观测性门控：
-            //   GNSS 正在使用且水平位置 σ 足够小；或有效锚点数 >= 3 且视线几何条件数足够好。
-            //   不满足时只传播 δb/δs 的协方差，不更新状态（GNSS 丢失段冻结）。
+            //   GNSS 正在使用且水平位置 σ 足够小；或有效锚点数 >= 3、视线几何条件数足够好，
+            //   且该几何连续保持 N 帧（单帧闪开不算）。
+            //   不满足时冻结 δb/δs 状态，并在估计器内冻结 P 的增长（可配置）。
             bool observable_b = false;
             bool observable_s = false;
             {
@@ -1073,7 +1111,7 @@ void KfNav::gnss_ins_thread()
                                                      pos_sigma_pre(1) * pos_sigma_pre(1));
                 const bool gnss_ok = is_gnss_using && is_updating &&
                                      pos_sigma_h < pload->uwb_obs_max_pos_sigma;
-                bool geom_ok = false;
+                bool geom_raw = false;
                 if (!gnss_ok)
                 {
                     int n_valid = 0;
@@ -1085,6 +1123,10 @@ void KfNav::gnss_ins_thread()
                         const double dmin = cal ? cal->d_min : pload->uwb_range_min;
                         const double dmax = cal ? cal->d_max : pload->uwb_range_max;
                         if (a.range < dmin || a.range > dmax)
+                        {
+                            continue;
+                        }
+                        if (skip_uncalibrated_link(cal))
                         {
                             continue;
                         }
@@ -1103,10 +1145,52 @@ void KfNav::gnss_ins_thread()
                         Eigen::JacobiSVD<Eigen::MatrixXd> svd(
                             U, Eigen::ComputeThinU | Eigen::ComputeThinV);
                         const auto &sv = svd.singularValues();
-                        geom_ok = sv.size() >= 3 && sv(2) > 1e-6 &&
-                                  sv(0) / sv(2) < pload->uwb_obs_cond_max;
+                        geom_raw = sv.size() >= 3 && sv(2) > 1e-6 &&
+                                   sv(0) / sv(2) < pload->uwb_obs_cond_max;
                     }
                 }
+
+                // 连续帧门控：geom_raw 必须连续保持 N 帧；帧间隔过大也清零。
+                bool geom_ok = false;
+                const int64_t t_range_ns = (range.time_ns > 0)
+                                               ? static_cast<int64_t>(range.time_ns)
+                                               : static_cast<int64_t>(gi_kf.timestamp());
+                const int64_t gap_ns = static_cast<int64_t>(
+                    std::max(0.0, pload->uwb_obs_geom_max_gap) * 1e9);
+                if (!gnss_ok)
+                {
+                    if (obs_prev_gnss_ok_)
+                    {
+                        obs_geom_streak_ = 0;
+                        obs_geom_last_ns_ = 0;
+                    }
+                    if (geom_raw)
+                    {
+                        if (obs_geom_last_ns_ > 0 &&
+                            (t_range_ns <= obs_geom_last_ns_ ||
+                             (gap_ns > 0 && t_range_ns - obs_geom_last_ns_ > gap_ns)))
+                        {
+                            obs_geom_streak_ = 0;
+                        }
+                        obs_geom_streak_ = std::min(obs_geom_streak_ + 1, 1000000);
+                        obs_geom_last_ns_ = t_range_ns;
+                    }
+                    else
+                    {
+                        obs_geom_streak_ = 0;
+                        obs_geom_last_ns_ = 0;
+                    }
+                    const int need_frames = std::max(1, pload->uwb_obs_geom_frames);
+                    geom_ok = obs_geom_streak_ >= need_frames;
+                }
+                else
+                {
+                    // GNSS 可用时不需要几何分支；GNSS 丢失后从 0 重新计数。
+                    obs_geom_streak_ = 0;
+                    obs_geom_last_ns_ = 0;
+                }
+                obs_prev_gnss_ok_ = gnss_ok;
+
                 observable_b = gnss_ok || geom_ok;
                 observable_s = observable_b && pload->uwb_online_scale_enable;
             }
@@ -1148,6 +1232,10 @@ void KfNav::gnss_ins_thread()
                     const double cal_dmin = cal ? cal->d_min : pload->uwb_range_min;
                     const double cal_dmax = cal ? cal->d_max : pload->uwb_range_max;
                     if (anchor.range < cal_dmin || anchor.range > cal_dmax)
+                    {
+                        continue;
+                    }
+                    if (skip_uncalibrated_link(cal))
                     {
                         continue;
                     }
@@ -1195,8 +1283,8 @@ void KfNav::gnss_ins_thread()
                     const double b_init = cal ? cal->b_init : 0.0;
                     const double s_cal = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
                     const double k_i = cal ? cal->k_cal : 0.0;
-                    const double tau = range_calib_table_.hasTau() ? range_calib_table_.tau()
-                                                                    : pload->uwb_tau_init;
+                    // s/b 模型：τ 固定 0，不再估计延时。
+                    const double tau = 0.0;
                     const bool online = pload->uwb_online_bias_enable ||
                                         pload->uwb_online_scale_enable;
                     range_bias_estimator_.ensureLink(anchor.tag, b_init, s_cal, t_range_ns);
@@ -1302,36 +1390,9 @@ void KfNav::gnss_ins_thread()
                 bopt.gate_nsigma = pload->uwb_gate_nsigma;
                 bopt.gate_max = pload->uwb_gate_max;
                 bopt.corr_rho = pload->uwb_range_corr_rho;
+                // 可观测子空间投影实验已移除：弱几何下事后投影不稳定。
+                // 当前批量测距始终走标准 KF 更新。
                 bopt.project_observable = false;
-                if (pload->uwb_project_observable && !items.empty())
-                {
-                    Eigen::MatrixXd U(3, items.size());
-                    int nc = 0;
-                    for (const auto &it : items)
-                    {
-                        RangeModelResult m;
-                        if (RangeMeasurementModel::predict(
-                                gi_kf.getPVA(),
-                                RangeMeasurementModel::normalizeAnchorBlh(it.anchor_blh),
-                                pload->uwb_lever_arm, m))
-                        {
-                            U.col(nc++) = m.u_ned;
-                        }
-                    }
-                    if (nc > 0)
-                    {
-                        U.conservativeResize(3, nc);
-                        // 3x3 投影：G = U Uᵀ 的列空间就是 LOS 张成的可观测子空间。
-                        // P_obs = G · G⁺（伪逆自动处理 rank 1/2 退化）。
-                        const Eigen::Matrix3d G = U * U.transpose();
-                        Eigen::CompleteOrthogonalDecomposition<Eigen::Matrix3d> cod(G);
-                        cod.setThreshold(pload->uwb_project_epsilon *
-                                         std::max(1.0, G.norm()));
-                        const Eigen::Matrix3d P_obs = G * cod.pseudoInverse();
-                        bopt.P_obs = 0.5 * (P_obs + P_obs.transpose());
-                        bopt.project_observable = true;
-                    }
-                }
 
                 gi_kf.rangeBatchUpdateCompensated(items, bopt);
 
@@ -1485,6 +1546,12 @@ void KfNav::gnss_ins_thread()
                 {
                     continue;
                 }
+                // 动态初始化期间仍收集所有链路样本，不在这里跳过；初始化结束后
+                // 才按 uwb_calib_gate 决定是否使用未标定链路。
+                if (!dynamic_init_active_ && skip_uncalibrated_link(cal))
+                {
+                    continue;
+                }
 
                 const int64_t t_range_ns = static_cast<int64_t>(
                     anchor.time_ns > 0 ? anchor.time_ns : range.time_ns);
@@ -1558,8 +1625,8 @@ void KfNav::gnss_ins_thread()
                 const double b_init = cal ? cal->b_init : 0.0;
                 const double s_cal = (cal && cal->s_cal > 1e-6) ? cal->s_cal : 1.0;
                 const double k_i = cal ? cal->k_cal : 0.0;
-                const double tau = range_calib_table_.hasTau() ? range_calib_table_.tau()
-                                                                : pload->uwb_tau_init;
+                // s/b 模型：τ 固定 0，不再估计延时。
+                const double tau = 0.0;
                 const bool online = pload->uwb_online_bias_enable ||
                                     pload->uwb_online_scale_enable;
                 range_bias_estimator_.ensureLink(anchor.tag, b_init, s_cal, t_range_ns);

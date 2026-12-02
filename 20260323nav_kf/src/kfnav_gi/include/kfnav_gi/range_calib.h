@@ -13,7 +13,8 @@
  * CSV 列：
  *   self_id,anchor_id,b_init,tau_init,sigma_b,sigma_tau,s_cal,k_cal,d_min,d_max,site,date
  *
- * tau 为全局共用值；表里每行重复写，加载时取中位数。
+ * tau_init 列仅为旧 CSV 格式兼容保留；当前 s/b 模型不估计 τ，解算时恒用 0
+ * （加载后由 kfnav 显式 setTau(0,0)）。
  */
 class RangeCalibTable {
 public:

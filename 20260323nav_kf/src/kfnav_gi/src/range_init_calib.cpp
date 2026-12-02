@@ -160,17 +160,17 @@ size_t RangeInitCalibrator::size() const {
 
 bool RangeInitCalibrator::solve(RangeInitResult &out, std::string &message,
                                 int min_samples,
-                                double max_sigma_tau,
                                 double max_residual_std,
                                 int max_cond,
-                                double max_half_tau_diff,
-                                double min_vr_std,
-                                double gate) {
+                                double gate,
+                                bool estimate_scale,
+                                double min_d_pred_std,
+                                double max_sigma_s,
+                                double scale_clamp) {
     out = RangeInitResult();
     message.clear();
 
-    // 1) 过滤：GNSS 可用；门限围绕每链路 e 的中位数，而不是 0。
-    //    L3 数据这段的 range bias 可达 -5.5 m，围绕 0 的 5 m 门限会误杀 90% 样本。
+    // 1) 过滤：GNSS 可用；门限围绕每链路 e 的中位数。
     std::map<int, std::vector<RangeInitSample>> filtered;
     std::map<int, int> raw_counts;
     for (const auto &kv : samples_) {
@@ -201,269 +201,133 @@ bool RangeInitCalibrator::solve(RangeInitResult &out, std::string &message,
         }
     }
 
-    // 2) 选出样本数达标的链路。
-    std::vector<int> anchors;
+    // 2) 每条链路独立拟合：range = s*d_pred + b（s 可选）。
+    double max_res = 0.0;
+    double worst_cond = 0.0;
+    bool any_ok = false;
+
     for (const auto &kv : filtered) {
-        if (static_cast<int>(kv.second.size()) >= min_samples) {
-            anchors.push_back(kv.first);
-        }
-    }
-    if (anchors.empty()) {
-        std::ostringstream why;
-        why << "no anchor has enough samples (min=" << min_samples << "; ";
-        for (const auto &kv : filtered) {
-            why << "id " << kv.first << " raw " << raw_counts[kv.first]
-                << " filtered " << kv.second.size() << "; ";
-        }
-        why << ")";
-        message = why.str();
-        out.message = message;
-        return false;
-    }
-    std::sort(anchors.begin(), anchors.end());
-
-    std::map<int, int> col;
-    for (size_t i = 0; i < anchors.size(); ++i) {
-        col[anchors[i]] = static_cast<int>(i);
-    }
-    const int n_anchor = static_cast<int>(anchors.size());
-    const int n_param = n_anchor + 1; // [b_1..b_N, tau]
-
-    // 3) 组装设计矩阵。
-    std::vector<Eigen::VectorXd> rows_x;
-    std::vector<double> rows_y;
-    std::vector<double> rows_t;
-    for (int aid : anchors) {
-        for (const auto &s : filtered[aid]) {
-            Eigen::VectorXd row = Eigen::VectorXd::Zero(n_param);
-            row(col[aid]) = 1.0;
-            row(n_anchor) = s.v_r;
-            rows_x.push_back(row);
-            rows_y.push_back(s.range - s.s_cal * s.d_pred - s.k_cal * s.elev);
-            rows_t.push_back(s.t);
-        }
-    }
-    const int m = static_cast<int>(rows_x.size());
-    Eigen::MatrixXd X(m, n_param);
-    Eigen::VectorXd y(m);
-    for (int i = 0; i < m; ++i) {
-        X.row(i) = rows_x[i].transpose();
-        y(i) = rows_y[i];
-    }
-
-    FitResult full = fitHuber(X, y);
-    if (!full.ok) {
-        message = "full fit failed: " + full.message;
-        out.message = message;
-        return false;
-    }
-
-    out.tau = full.theta(n_anchor);
-    out.sigma_tau = std::sqrt(std::max(0.0, full.cov(n_anchor, n_anchor)));
-    out.cond = full.cond;
-    out.residual_std = full.robust_std;
-
-    // 4) 每链路结果（含被排除的链路，便于日志标记低置信度）。
-    for (const auto &kv : filtered) {
+        const int aid = kv.first;
+        const auto &v = kv.second;
         RangeInitLinkResult lr;
-        lr.anchor_id = kv.first;
-        lr.n = static_cast<int>(kv.second.size());
-        const auto it = col.find(kv.first);
-        if (it != col.end()) {
-            const int c = it->second;
-            lr.b = full.theta(c);
-            lr.sigma_b = std::sqrt(std::max(0.0, full.cov(c, c)));
-            // 该链路的鲁棒残差 std（MAD），避免少量野值抬高门限检查。
-            std::vector<double> link_res;
-            for (int i = 0; i < m; ++i) {
-                if (std::fabs(X(i, c) - 1.0) < 1e-12) {
-                    link_res.push_back(y(i) - X.row(i).dot(full.theta));
+        lr.anchor_id = aid;
+        lr.n = static_cast<int>(v.size());
+        lr.s = 1.0;
+        lr.sigma_s = 0.0;
+
+        if (static_cast<int>(v.size()) < min_samples) {
+            lr.ok = false;
+            out.links[aid] = lr;
+            continue;
+        }
+
+        const int n = static_cast<int>(v.size());
+        Eigen::VectorXd y(n);
+        Eigen::VectorXd x(n);
+        for (int i = 0; i < n; ++i) {
+            y(i) = v[i].range - v[i].k_cal * v[i].elev;
+            x(i) = v[i].d_pred;
+        }
+        const double x_mean = x.mean();
+        const double x_std = std::sqrt(std::max(
+            0.0, (x.array() - x_mean).square().sum() / static_cast<double>(std::max(1, n - 1))));
+
+        bool scale_used = false;
+        double s = 1.0, sigma_s = 0.0, b = 0.0, sigma_b = 0.0, cond = 0.0, res_std = 0.0;
+
+        if (estimate_scale && x_std >= min_d_pred_std) {
+            Eigen::MatrixXd X2(n, 2);
+            X2.col(0) = x;
+            X2.col(1) = Eigen::VectorXd::Ones(n);
+            FitResult f2 = fitHuber(X2, y);
+            if (f2.ok) {
+                const double s_hat = f2.theta(0);
+                const double sig_s = std::sqrt(std::max(0.0, f2.cov(0, 0)));
+                if (sig_s <= max_sigma_s && f2.cond <= static_cast<double>(max_cond)) {
+                    s = s_hat;
+                    sigma_s = sig_s;
+                    b = f2.theta(1);
+                    sigma_b = std::sqrt(std::max(0.0, f2.cov(1, 1)));
+                    cond = f2.cond;
+                    res_std = f2.robust_std;
+                    scale_used = true;
                 }
             }
-            if (!link_res.empty()) {
-                const double med = medianOf(link_res);
-                std::vector<double> ad;
-                ad.reserve(link_res.size());
-                for (double v : link_res) {
-                    ad.push_back(std::fabs(v - med));
-                }
-                lr.residual_std = 1.4826 * medianOf(ad);
-            } else {
-                lr.residual_std = 0.0;
-            }
-            lr.ok = true;
         }
-        out.links[kv.first] = lr;
-    }
 
-    // 5) 前后半段 tau 差异。
-    //    若某半段的 v_r 激励不足，tau 在该半段不可观测；此时 half-split 没有意义，
-    //    跳过该项并标记，避免把“不可观测”误判为“前后不一致”。
-    std::vector<int> idx(m);
-    std::iota(idx.begin(), idx.end(), 0);
-    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return rows_t[a] < rows_t[b]; });
-    bool half_ok = false;
-    bool half_skipped = false;
-    double half_vr_std[2] = {0.0, 0.0};
-    if (m >= 20) {
-        const int cut = m / 2;
-        auto vrStdRange = [&](int begin, int end) {
-            const int n = end - begin;
-            if (n <= 0) {
-                return 0.0;
+        if (!scale_used) {
+            // s 固定为 1 时，模型是 range = d_pred + b，b 应拟合 range − d_pred，
+            // 不是直接拟合 raw range。
+            Eigen::VectorXd y_res = y - x;
+            Eigen::MatrixXd X1(n, 1);
+            X1.col(0) = Eigen::VectorXd::Ones(n);
+            FitResult f1 = fitHuber(X1, y_res);
+            if (!f1.ok) {
+                lr.ok = false;
+                out.links[aid] = lr;
+                continue;
             }
-            double mean = 0.0;
-            for (int i = begin; i < end; ++i) {
-                mean += X(idx[i], n_anchor);
-            }
-            mean /= static_cast<double>(n);
-            double var = 0.0;
-            for (int i = begin; i < end; ++i) {
-                const double d = X(idx[i], n_anchor) - mean;
-                var += d * d;
-            }
-            return std::sqrt(var / static_cast<double>(n));
-        };
-        half_vr_std[0] = vrStdRange(0, cut);
-        half_vr_std[1] = vrStdRange(cut, m);
+            s = 1.0;
+            sigma_s = 0.0;
+            b = f1.theta(0);
+            sigma_b = std::sqrt(std::max(0.0, f1.cov(0, 0)));
+            cond = f1.cond;
+            res_std = f1.robust_std;
+        }
 
-        if (half_vr_std[0] < min_vr_std || half_vr_std[1] < min_vr_std) {
-            half_skipped = true;
-            half_ok = true;
-            out.half_tau_diff = 0.0;
-        } else {
-            Eigen::MatrixXd X1(cut, n_param), X2(m - cut, n_param);
-            Eigen::VectorXd y1(cut), y2(m - cut);
-            for (int i = 0; i < cut; ++i) {
-                X1.row(i) = X.row(idx[i]);
-                y1(i) = y(idx[i]);
+        // s 裁剪：超出 [1±clamp] 固定到边界，并用 y − s·x 重估 b。
+        const double s_lo = 1.0 - scale_clamp;
+        const double s_hi = 1.0 + scale_clamp;
+        if (s < s_lo || s > s_hi) {
+            s = std::max(s_lo, std::min(s_hi, s));
+            sigma_s = 0.0;
+            Eigen::VectorXd y2 = y - s * x;
+            Eigen::MatrixXd X1(n, 1);
+            X1.col(0) = Eigen::VectorXd::Ones(n);
+            FitResult fb = fitHuber(X1, y2);
+            if (fb.ok) {
+                b = fb.theta(0);
+                sigma_b = std::sqrt(std::max(0.0, fb.cov(0, 0)));
+                cond = fb.cond;
+                res_std = fb.robust_std;
             }
-            for (int i = cut; i < m; ++i) {
-                X2.row(i - cut) = X.row(idx[i]);
-                y2(i - cut) = y(idx[i]);
-            }
-            FitResult f1 = fitHuber(X1, y1);
-            FitResult f2 = fitHuber(X2, y2);
-            if (f1.ok && f2.ok) {
-                out.half_tau_diff = std::fabs(f1.theta(n_anchor) - f2.theta(n_anchor));
-                half_ok = true;
-            }
+        }
+
+        lr.b = b;
+        lr.sigma_b = sigma_b;
+        lr.s = s;
+        lr.sigma_s = sigma_s;
+        lr.residual_std = res_std;
+        lr.ok = std::isfinite(res_std) && res_std <= max_residual_std;
+        out.links[aid] = lr;
+
+        if (lr.ok) {
+            any_ok = true;
+            max_res = std::max(max_res, res_std);
+            worst_cond = std::max(worst_cond, cond);
         }
     }
 
-    // 6) τ 质量单独判定：τ 不可辨识时不让它拖垮可辨识的 b。
-    bool tau_ok = true;
-    std::ostringstream tau_why;
-    if (!(out.sigma_tau <= max_sigma_tau)) {
-        tau_ok = false;
-        tau_why << "sigma_tau " << out.sigma_tau << " > " << max_sigma_tau << "; ";
-    }
-    if (!(out.cond <= static_cast<double>(max_cond))) {
-        tau_ok = false;
-        tau_why << "cond " << out.cond << " > " << max_cond << "; ";
-    }
-    if (!half_ok) {
-        tau_ok = false;
-        tau_why << "half-split fit failed; ";
-    } else if (!(out.half_tau_diff <= max_half_tau_diff)) {
-        tau_ok = false;
-        tau_why << "half_tau_diff " << out.half_tau_diff << " > " << max_half_tau_diff << "; ";
-    }
+    out.tau = 0.0;
+    out.sigma_tau = 0.0;
+    out.half_tau_diff = 0.0;
+    out.cond = worst_cond;
+    out.residual_std = max_res;
+    out.ok = any_ok && max_res <= max_residual_std;
 
-    std::ostringstream tail;
-    if (half_skipped) {
-        tail << "half-split skipped (low v_r excitation: "
-             << half_vr_std[0] << " / " << half_vr_std[1]
-             << " m/s, min " << min_vr_std << ")";
-    }
-
-    if (!tau_ok) {
-        // τ 被拒绝：固定 τ=0 重新拟合 b-only，避免 τ 与 b 共线污染 b。
-        Eigen::MatrixXd Xb(m, n_anchor);
-        for (int i = 0; i < m; ++i) {
-            Xb.row(i) = X.block(i, 0, 1, n_anchor);
-        }
-        FitResult fb = fitHuber(Xb, y);
-        if (!fb.ok) {
-            message = "tau rejected (" + tau_why.str() +
-                      "); b-only fit failed: " + fb.message;
-            out.message = message;
-            out.ok = false;
-            return false;
-        }
-        if (!(fb.robust_std <= max_residual_std)) {
-            std::ostringstream why;
-            why << "tau rejected (" << tau_why.str() << "); b-only residual_std "
-                << fb.robust_std << " > " << max_residual_std << "; ";
-            message = why.str();
-            out.message = message;
-            out.ok = false;
-            return false;
-        }
-
-        out.tau = 0.0;
-        out.sigma_tau = 0.0;
-        out.half_tau_diff = 0.0;
-        out.cond = fb.cond;
-        out.residual_std = fb.robust_std;
-
+    std::ostringstream msg;
+    if (out.ok) {
+        msg << "dynamic init passed (s/b model, tau=0)";
+    } else if (!any_ok) {
+        msg << "no anchor passed the s/b fit (min_samples=" << min_samples << ")";
         for (const auto &kv : filtered) {
-            RangeInitLinkResult lr;
-            lr.anchor_id = kv.first;
-            lr.n = static_cast<int>(kv.second.size());
-            const auto it = col.find(kv.first);
-            if (it != col.end()) {
-                const int c = it->second;
-                lr.b = fb.theta(c);
-                lr.sigma_b = std::sqrt(std::max(0.0, fb.cov(c, c)));
-                std::vector<double> link_res;
-                for (int i = 0; i < m; ++i) {
-                    if (std::fabs(Xb(i, c) - 1.0) < 1e-12) {
-                        link_res.push_back(y(i) - Xb.row(i).dot(fb.theta));
-                    }
-                }
-                if (!link_res.empty()) {
-                    const double med = medianOf(link_res);
-                    std::vector<double> ad;
-                    ad.reserve(link_res.size());
-                    for (double v : link_res) {
-                        ad.push_back(std::fabs(v - med));
-                    }
-                    lr.residual_std = 1.4826 * medianOf(ad);
-                } else {
-                    lr.residual_std = 0.0;
-                }
-                lr.ok = true;
-            }
-            out.links[kv.first] = lr;
+            msg << "; id " << kv.first << " raw " << raw_counts[kv.first]
+                << " filtered " << kv.second.size();
         }
-
-        out.ok = true;
-        message = "dynamic init passed (tau rejected: " + tau_why.str() +
-                  "b kept with tau=0)";
-        if (!tail.str().empty()) {
-            message += "; " + tail.str();
-        }
-        out.message = message;
-        return true;
+    } else {
+        msg << "residual_std " << max_res << " > " << max_residual_std;
     }
-
-    // 7) τ 通过后只检查 b/模型残差。
-    bool ok = true;
-    std::ostringstream why;
-    if (!(out.residual_std <= max_residual_std)) {
-        ok = false;
-        why << "residual_std " << out.residual_std << " > " << max_residual_std << "; ";
-    }
-
-    out.ok = ok;
-    message = ok ? "dynamic init passed" : why.str();
-    if (!ok && message.empty()) {
-        message = "dynamic init failed";
-    }
-    if (!tail.str().empty()) {
-        message += "; " + tail.str();
-    }
+    message = msg.str();
     out.message = message;
-    return ok;
+    return out.ok;
 }

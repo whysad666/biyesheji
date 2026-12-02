@@ -32,7 +32,7 @@ gnss_pos_std: [1.5,1.5,2.5]  # GNSS 位置标准差，m
 # ------------------------------------------------------------------
 uwb_comp_enable: true           # 总开关；false 走原始 rangeUpdate 路径
 uwb_batch_update: true          # true：同一历元所有锚点联合更新
-uwb_project_observable: false   # 批量路径：测距增益投影到 LOS 可观测子空间
+uwb_project_observable: false   # 已移除：当前始终走标准 KF 更新（投影实验不稳定，勿开）
 uwb_project_epsilon: 1.0e-6     # 投影伪逆的秩阈值（相对；仅批量+投影时生效）
 uwb_self_id: 156                # 本机 UWB tag ID
 uwb_lever_arm: [0.0, 0.0, 0.0] # IMU 中心 -> UWB 相位中心，body FRD；TODO 实测
@@ -61,16 +61,16 @@ uwb_gate_recovery_weight: 0.01  # 恢复模式 pre_weight（R 放大 100 倍）
 # ----- 时间对齐与动态初始化 -----
 uwb_time_align_enable: true     # 按 range 时间戳插值 PVA 计算 v_r/elev
 # bag 分析：CA 500-530 s 静止；680-740 s 作为初始化窗口（GNSS 到 830 s）。
-uwb_dynamic_init_enable: true   # true：在线估计每链路 b 与共享 τ
+uwb_dynamic_init_enable: true   # true：在线估计每链路 b（可选 s）；τ 固定 0
 uwb_dynamic_init_start_offset: 150.0  # CA 结束后 150 s，对应 bag 680 s
 uwb_dynamic_init_duration: 60.0       # 收集窗口长度，s（680-740 s）
 uwb_dynamic_init_min_samples: 300     # 每链路最少样本数
-uwb_tau_init: 0.0               # τ 初值/回退值，s
-uwb_tau_sigma_max: 0.05         # τ 标准差门限，s；超限只保留 b、τ=0
 uwb_init_residual_std_max: 0.5  # 初始化残差 std 门限，m
 uwb_init_cond_max: 1000         # 设计矩阵条件数门限
-uwb_init_half_tau_max: 0.02     # 前后半段 τ 差异门限，s
-uwb_init_min_vr_std: 0.5        # 半段 v_r 激励下限；低于则跳过 half-split
+uwb_init_est_scale: true        # 窗口内 d_pred 变化足够时估计每链路尺度 s
+uwb_init_min_dstd: 2.0          # 估计 s 所需 std(d_pred) 下限，m；不足则只估 b
+uwb_init_scale_sigma_max: 0.05  # sigma_s 门限；超限退化为只估 b
+uwb_init_scale_clamp: 0.05      # s 限制在 [1-0.05, 1+0.05]
 
 # ----- 一致性检查（Phase 4b）-----
 uwb_consistency_enable: true    # 硬门限 + 距离率 + 窗口中位数
@@ -94,12 +94,22 @@ uwb_sigma_b0: 0.5                # δb 初值标准差，m
 uwb_sigma_s0: 0.01               # δs 初值标准差
 uwb_bias_clamp: 3.0              # |δb| 上限，m（3 m 是保护，8 m 试过无改善）
 uwb_scale_clamp: 0.05            # |δs| 上限
+uwb_bias_freeze_cov: true        # 不可观时冻结 P_bb/P_ss，不按 q_b/q_s 增长
+uwb_bias_p_bb_max: 1.0           # P_bb 上限，m²；防止重新打开时单帧增益过大
+uwb_bias_p_ss_max: 1.0e-4        # P_ss 上限
+# 标定门控：0=off（未标定链路按 b=0/s=1 使用，当前行为）
+#           1=prefer（本历元有已标定链路时跳过未标定链路；没有时退回原始 range）
+#           2=strict（未标定链路一律跳过；表为空时不生效）
+# 注意：strict 在 anchor 3 独占段会丢更新，长窗可能失锁，推荐 1。
+uwb_calib_gate: 0
 
 # ----- 可观测性门控 -----
 uwb_obs_min_anchors: 3           # 几何门控最少有效锚点数
 uwb_obs_max_pos_sigma: 1.0       # GNSS 门控水平位置 σ 上限，m
 uwb_obs_min_dpred_std: 2.0       # δs 可观测要求 d_pred 窗口 std，m
 uwb_obs_cond_max: 100.0          # LOS 条件数上限
+uwb_obs_geom_frames: 8           # geom_ok 需连续保持的帧数；单帧闪开不算
+uwb_obs_geom_max_gap: 0.5        # 连续帧最大间隔，s；超过则计数清零
 uwb_max_links: 32                # 估计器链路数安全上限
 uwb_debug_dir: "/home/whysad/实验数据处理/nav_outputs/uwb_comp"  # 调试 CSV 目录；空=关闭
 

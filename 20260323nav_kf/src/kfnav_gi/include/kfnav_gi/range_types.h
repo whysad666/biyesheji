@@ -6,8 +6,8 @@
 /**
  * @brief 单条 UWB 链路的标定参数。
  *
- * Phase 2 先使用默认值（b=0, s=1, k=0, tau=uwb_tau_init）；
- * Phase 3 的动态初始化和离线 CSV 会填充这些字段。
+ * 误差模型：range = s_cal * d_pred + b_init + k_cal * elev。
+ * τ 不参与估计（恒为 0），RangeCalibTable 里的 tau 字段仅保留 CSV 格式兼容。
  */
 struct RangeCalib {
     int self_id = -1;
