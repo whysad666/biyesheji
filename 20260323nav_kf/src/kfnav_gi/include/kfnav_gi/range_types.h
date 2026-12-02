@@ -96,8 +96,6 @@ struct RangeBatchOptions {
     bool decouple_attitude = false;
     bool project_observable = false;
     Eigen::Matrix3d P_obs = Eigen::Matrix3d::Identity();
-    // true：测距更新后先不 feedback，由调用方追加零空间约束后统一 feedback。
-    bool defer_feedback = false;
 
     // 自适应门限：gate_used = max(item.gate, nσ·sqrt(S_ii))，再受 gate_max 限制。
     bool use_adaptive_gate = false;

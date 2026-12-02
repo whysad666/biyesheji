@@ -154,9 +154,6 @@ private:
     int obs_geom_streak_ = 0;
     int64_t obs_geom_last_ns_ = 0;
     bool obs_prev_gnss_ok_ = false;
-    // 弱几何零空间软约束的限频状态。
-    int64_t geom_constraint_last_ns_ = 0;
-    uint64_t geom_constraint_apply_cnt_ = 0;
     void finishDynamicInit();
     
 

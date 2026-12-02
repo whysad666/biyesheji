@@ -6,7 +6,6 @@
 #include <range_measurement_model.h>
 #include <cmath>
 #include <Eigen/Core>
-#include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <numeric>
 #include <limits>
@@ -1384,94 +1383,6 @@ void KfNav::gnss_ins_thread()
                     }
                 }
 
-                // 弱几何零空间软约束：必须在 range 更新之前算好弱方向，
-                // 并让 batch 更新 defer feedback，最后把 range 更新和约束
-                // 一起 feedback 一次；否则 dx 已被清零，约束只会缩 P。
-                bool geom_constraint_active =
-                    pload->uwb_geom_constraint_enable &&
-                    !dynamic_init_active_ &&
-                    !(is_gnss_using && is_updating) &&
-                    !items.empty();
-                Eigen::MatrixXd V_null;
-                if (geom_constraint_active)
-                {
-                    const double rate_hz = std::max(0.1, pload->uwb_geom_constraint_rate_hz);
-                    const int64_t t_ns = static_cast<int64_t>(gi_kf.timestamp());
-                    const int64_t min_gap_ns = static_cast<int64_t>(1e9 / rate_hz);
-                    if (geom_constraint_last_ns_ != 0 &&
-                        t_ns - geom_constraint_last_ns_ < min_gap_ns)
-                    {
-                        geom_constraint_active = false;
-                    }
-                }
-                if (geom_constraint_active)
-                {
-                    const PVA pva_now = gi_kf.getPVA();
-                    Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
-                    int n_los = 0;
-                    for (const auto &a : range.anchors)
-                    {
-                        if (a.range < 1.0)
-                        {
-                            continue;
-                        }
-                        const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, a.tag);
-                        const double dmin = cal ? cal->d_min : pload->uwb_range_min;
-                        const double dmax = cal ? cal->d_max : pload->uwb_range_max;
-                        if (a.range < dmin || a.range > dmax)
-                        {
-                            continue;
-                        }
-                        if (skip_uncalibrated_link(cal))
-                        {
-                            continue;
-                        }
-                        RangeModelResult m;
-                        if (!RangeMeasurementModel::predict(
-                                pva_now, RangeMeasurementModel::normalizeAnchorBlh(a.position),
-                                pload->uwb_lever_arm, m))
-                        {
-                            continue;
-                        }
-                        J += m.u_ned * m.u_ned.transpose();
-                        ++n_los;
-                    }
-                    if (n_los >= 1)
-                    {
-                        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(J);
-                        if (eig.info() == Eigen::Success)
-                        {
-                            const auto &eval = eig.eigenvalues(); // 升序
-                            const double lmax = eval(2);
-                            if (lmax > 1e-9)
-                            {
-                                const double ratio = pload->uwb_geom_constraint_sv_ratio;
-                                std::vector<int> weak;
-                                for (int i = 0; i < 3; ++i)
-                                {
-                                    if (eval(i) <= ratio * lmax)
-                                    {
-                                        weak.push_back(i);
-                                    }
-                                }
-                                if (!weak.empty() && weak.size() < 3)
-                                {
-                                    V_null.resize(3, static_cast<int>(weak.size()));
-                                    for (size_t k = 0; k < weak.size(); ++k)
-                                    {
-                                        V_null.col(static_cast<int>(k)) =
-                                            eig.eigenvectors().col(weak[k]);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (V_null.cols() == 0)
-                    {
-                        geom_constraint_active = false;
-                    }
-                }
-
                 RangeBatchOptions bopt;
                 bopt.lever_arm_body = pload->uwb_lever_arm;
                 bopt.decouple_attitude = pload->uwb_decouple_attitude;
@@ -1482,16 +1393,8 @@ void KfNav::gnss_ins_thread()
                 // 可观测子空间投影实验已移除：弱几何下事后投影不稳定。
                 // 当前批量测距始终走标准 KF 更新。
                 bopt.project_observable = false;
-                bopt.defer_feedback = geom_constraint_active;
 
                 gi_kf.rangeBatchUpdateCompensated(items, bopt);
-                if (geom_constraint_active)
-                {
-                    gi_kf.applyPositionNullSpaceConstraint(
-                        V_null, pload->uwb_geom_constraint_sigma);
-                    geom_constraint_last_ns_ = static_cast<int64_t>(gi_kf.timestamp());
-                    ++geom_constraint_apply_cnt_;
-                }
 
                 for (size_t k = 0; k < items.size(); ++k)
                 {
@@ -1945,7 +1848,6 @@ void KfNav::gnss_ins_thread()
                 }
             }
             } // else: 逐锚点路径
-
         }
 
         // range 更新后再覆盖同一历元快照，供后续 range 插值使用。

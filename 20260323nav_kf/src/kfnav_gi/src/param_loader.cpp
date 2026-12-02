@@ -151,10 +151,6 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_bias_p_bb_max = config["uwb_bias_p_bb_max"].as<double>(1.0);
     uwb_bias_p_ss_max = config["uwb_bias_p_ss_max"].as<double>(1.0e-4);
     uwb_calib_gate = config["uwb_calib_gate"].as<int>(0);
-    uwb_geom_constraint_enable = config["uwb_geom_constraint_enable"].as<bool>(false);
-    uwb_geom_constraint_sigma = config["uwb_geom_constraint_sigma"].as<double>(2.0);
-    uwb_geom_constraint_sv_ratio = config["uwb_geom_constraint_sv_ratio"].as<double>(0.05);
-    uwb_geom_constraint_rate_hz = config["uwb_geom_constraint_rate_hz"].as<double>(2.0);
 
     uwb_obs_min_anchors = config["uwb_obs_min_anchors"].as<int>(3);
     uwb_obs_max_pos_sigma = config["uwb_obs_max_pos_sigma"].as<double>(1.0);
@@ -202,11 +198,7 @@ bool ParamLoader::load(const std::string &filename) {
               << ", freeze_cov " << uwb_bias_freeze_cov
               << ", p_bb_max " << uwb_bias_p_bb_max
               << ", p_ss_max " << uwb_bias_p_ss_max
-              << ", calib_gate " << uwb_calib_gate
-              << ", geom_constraint " << uwb_geom_constraint_enable
-              << " (sigma " << uwb_geom_constraint_sigma
-              << " m, sv_ratio " << uwb_geom_constraint_sv_ratio
-              << ", rate " << uwb_geom_constraint_rate_hz << " Hz))" << std::endl;
+              << ", calib_gate " << uwb_calib_gate << ")" << std::endl;
     std::cout << " -- uwb_obs_gate           : min_anchors " << uwb_obs_min_anchors
               << ", max_pos_sigma " << uwb_obs_max_pos_sigma
               << ", min_dpred_std " << uwb_obs_min_dpred_std

@@ -120,10 +120,6 @@ public:
     double uwb_bias_p_bb_max;            // P_bb 上限，m²；<=0 不限制
     double uwb_bias_p_ss_max;            // P_ss 上限；<=0 不限制
     int uwb_calib_gate;                  // 0=off；1=prefer calibrated；2=strict
-    bool uwb_geom_constraint_enable;     // 弱几何零空间软约束（ECKF 软版本）
-    double uwb_geom_constraint_sigma;    // 约束标准差，m；越小越接近硬约束
-    double uwb_geom_constraint_sv_ratio; // 弱方向判定：λ_i/λ_max 低于此值
-    double uwb_geom_constraint_rate_hz;  // 约束最大施加频率，Hz
 
     int uwb_obs_min_anchors;
     double uwb_obs_max_pos_sigma;
