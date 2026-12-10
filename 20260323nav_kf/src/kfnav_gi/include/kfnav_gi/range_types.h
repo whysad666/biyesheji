@@ -18,6 +18,11 @@ struct RangeCalib {
     double sigma_b = 0.5;  // m
     double d_min = 1.0;    // m
     double d_max = 300.0;  // m
+    // 几何相关零偏：range 误差 ≈ b_init + u_ned · dp_ned。
+    // dp 为 NED 下的等效位置偏移；默认 0，旧 CSV 行为不变。
+    double dp_n = 0.0;     // m
+    double dp_e = 0.0;     // m
+    double dp_d = 0.0;     // m
 };
 
 /**

@@ -1307,6 +1307,14 @@ void KfNav::gnss_ins_thread()
                     {
                         d_corr = (anchor.range - b_init - tau * v_r - k_i * elev) / s_cal;
                     }
+                    // 几何相关零偏：range ≈ s*d + b + u_ned·dp。
+                    // u_ned 用滤波器自己的 PVA 计算，与 d_pred 的几何保持一致。
+                    if (cal && have_model_r)
+                    {
+                        const Eigen::Vector3d dp_ned(cal->dp_n, cal->dp_e, cal->dp_d);
+                        const double s_dp = (s_used > 1e-6) ? s_used : 1.0;
+                        d_corr -= model_r.u_ned.dot(dp_ned) / s_dp;
+                    }
 
                     RangeModelResult model_cur;
                     const bool have_model_cur = RangeMeasurementModel::predict(
@@ -1648,6 +1656,14 @@ void KfNav::gnss_ins_thread()
                 else
                 {
                     d_corr = (anchor.range - b_init - tau * v_r - k_i * elev) / s_cal;
+                }
+                // 几何相关零偏：range ≈ s*d + b + u_ned·dp。
+                // u_ned 用滤波器自己的 PVA 计算，与 d_pred 的几何保持一致。
+                if (cal && have_model_r)
+                {
+                    const Eigen::Vector3d dp_ned(cal->dp_n, cal->dp_e, cal->dp_d);
+                    const double s_dp = (s_used > 1e-6) ? s_used : 1.0;
+                    d_corr -= model_r.u_ned.dot(dp_ned) / s_dp;
                 }
 
                 // 当前滤波历元的 d_pred：一致性检查与在线 δb 估计器共用。

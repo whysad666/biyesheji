@@ -103,6 +103,12 @@ bool RangeCalibTable::loadCsv(const std::string &path, int self_id, std::string 
         cal.k_cal = toDouble(f[7], 0.0);
         cal.d_min = toDouble(f[8], 1.0);
         cal.d_max = toDouble(f[9], 300.0);
+        // 可选几何项：旧 CSV 没有这三列时保持 0，行为不变。
+        if (f.size() >= 15) {
+            cal.dp_n = toDouble(f[12], 0.0);
+            cal.dp_e = toDouble(f[13], 0.0);
+            cal.dp_d = toDouble(f[14], 0.0);
+        }
         if (!(cal.s_cal > 1e-6)) {
             cal.s_cal = 1.0;
         }
@@ -172,7 +178,7 @@ bool RangeCalibTable::writeCsv(const std::string &path, int self_id,
         date_str = buf;
     }
 
-    out << "self_id,anchor_id,b_init,tau_init,sigma_b,sigma_tau,s_cal,k_cal,d_min,d_max,site,date\n";
+    out << "self_id,anchor_id,b_init,tau_init,sigma_b,sigma_tau,s_cal,k_cal,d_min,d_max,site,date,dp_n,dp_e,dp_d\n";
     out << std::setprecision(9);
     for (const auto &cal : entries()) {
         if (cal.self_id != self_id) {
@@ -189,7 +195,10 @@ bool RangeCalibTable::writeCsv(const std::string &path, int self_id,
             << cal.d_min << ','
             << cal.d_max << ','
             << site << ','
-            << date_str << '\n';
+            << date_str << ','
+            << cal.dp_n << ','
+            << cal.dp_e << ','
+            << cal.dp_d << '\n';
     }
     return true;
 }
