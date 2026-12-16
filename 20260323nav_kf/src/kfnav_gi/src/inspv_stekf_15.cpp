@@ -442,7 +442,7 @@ void InsPvStekf15states::rangeUpdateCompensated(const double &range_corr,
     Eigen::MatrixXd Rmat(1, 1);
     Rmat(0, 0) = R_eff;
 
-    EKFUpdateMasked(Zmat, H, Rmat, opt.decouple_attitude, false);
+    EKFUpdateMasked(Zmat, H, Rmat, opt.decouple_attitude, opt.zero_bias);
     checkCov();
     stateFeedback();
 
@@ -612,6 +612,10 @@ void InsPvStekf15states::rangeBatchUpdateCompensated(std::vector<RangeBatchItem>
     Eigen::MatrixXd K = Cov_ * H.transpose() * (H * Cov_ * H.transpose() + R).inverse();
     if (opt.decouple_attitude) {
         K.block<3, 1>(PHI_ID, 0).setZero();
+    }
+    if (opt.zero_bias) {
+        K.block<3, 1>(BG_ID, 0).setZero();
+        K.block<3, 1>(BA_ID, 0).setZero();
     }
 
     dx_ = dx_ + K * (Z - H * dx_);

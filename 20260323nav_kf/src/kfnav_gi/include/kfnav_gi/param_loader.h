@@ -121,12 +121,36 @@ public:
     double uwb_bias_p_ss_max;            // P_ss 上限；<=0 不限制
     int uwb_calib_gate;                  // 0=off；1=prefer calibrated；2=strict
 
+    // 弱几何检测与保护：J=Σu uᵀ 最小/最大特征值比例、测距 sigma 放大、
+    // 弱几何期间暂停测距对 IMU 零偏的更新。
+    bool uwb_geom_weak_enable;
+    double uwb_geom_weak_eig_ratio;
+    double uwb_geom_weak_dot_threshold;
+    double uwb_geom_weak_sigma_scale_l1;
+    double uwb_geom_weak_sigma_scale_l2;
+    bool uwb_geom_weak_zero_bias_l1;
+    bool uwb_geom_weak_zero_bias_l2;
+    double uwb_geom_weak_dp_weight_l1;
+    double uwb_geom_weak_dp_weight_l2;
+    std::string uwb_geom_dp_alpha_mode;   // "fixed" / "continuous" / "projection"
+    double uwb_geom_dp_alpha_min;
+    double uwb_geom_dp_alpha_ratio_lo;
+    double uwb_geom_dp_alpha_ratio_hi;
+    // δp 可观测子空间投影：P_obs = Σ_{λ_i > τ λ_max} v_i v_iᵀ
+    double uwb_geom_dp_proj_threshold;    // 主阈值 τ（P1=0.2，P2=0.1）
+    double uwb_geom_dp_proj_hyst_lo;      // 已保留分量下降到该比例以下时剔除
+    double uwb_geom_dp_proj_hyst_hi;      // 已剔除分量恢复到该比例以上时重新保留
+    double uwb_geom_dp_proj_window;       // LOS 统计滑动窗口，s
     int uwb_obs_min_anchors;
     double uwb_obs_max_pos_sigma;
     double uwb_obs_min_dpred_std;
     double uwb_obs_cond_max;             // LOS 几何条件数上限（N>=3 时启用）
     int uwb_obs_geom_frames;             // geom_ok 需连续保持的帧数；单帧闪开不算
     double uwb_obs_geom_max_gap;         // 连续帧最大间隔，s；超过则计数清零
+    bool uwb_position_degradation_enable; // 位置观测三态降级策略
+    double uwb_position_enter_normal_sec;
+    double uwb_position_exit_normal_sec;
+    double uwb_position_los_window_sec;   // 分级策略的 LOS 统计窗口，s
     int uwb_max_links;                   // 估计器链路数量安全上限
 
     std::string uwb_debug_dir;           // 日志目录；空表示关闭

@@ -1,0 +1,28 @@
+<launch>
+  <arg name="node_name" default="FIX2" />
+  <arg name="config" default="$(find kfnav_gi)/config/gi_config_dp_confirm.yaml" />
+  <arg name="calib_file" default="$(find kfnav_gi)/config/calib_dp_ned.csv" />
+  <arg name="dump_root" default="/tmp/uwb_smoother_test/" />
+  <arg name="dp_proj" default="false" />
+  <arg name="dp_proj_threshold" default="0.2" />
+  <arg name="dp_proj_window" default="5.0" />
+  <arg name="filtered_range_topic" default="/uwb/filtered_range" />
+  <arg name="range_input_is_filtered" default="true" />
+
+  <node pkg="kfnav_gi" type="kfnav_gi_node" name="$(arg node_name)" output="screen">
+    <rosparam command="load" file="$(arg config)" />
+    <param name="param_file" value="$(arg config)" />
+    <param name="dump_root" value="$(arg dump_root)" />
+    <param name="redirect_from_file" value="0" />
+  </node>
+
+  <node pkg="kfnav_gi" type="uwb_smoother_node" name="uwb_smoother" output="screen">
+    <rosparam command="load" file="$(find kfnav_gi)/config/uwb_smoother.yaml" />
+    <param name="calib_file" value="$(arg calib_file)" />
+    <param name="dp_proj_enable" value="$(arg dp_proj)" />
+    <param name="dp_proj_threshold" value="$(arg dp_proj_threshold)" />
+    <param name="dp_proj_window" value="$(arg dp_proj_window)" />
+    <param name="filtered_range_topic" value="$(arg filtered_range_topic)" />
+    <param name="range_input_is_filtered" value="$(arg range_input_is_filtered)" />
+  </node>
+</launch>

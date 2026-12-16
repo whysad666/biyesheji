@@ -96,6 +96,15 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_self_id = config["uwb_self_id"].as<int>(-1);
     uwb_lever_arm = ParamCommon::getVector3d(config["uwb_lever_arm"], Eigen::Vector3d::Zero());
     uwb_calib_file = config["uwb_calib_file"].as<std::string>("");
+    // 相对路径按配置文件所在目录解析，方便整包移植到样机。
+    if (!uwb_calib_file.empty() && uwb_calib_file.front() != '/')
+    {
+        const auto slash = filename.find_last_of('/');
+        if (slash != std::string::npos)
+        {
+            uwb_calib_file = filename.substr(0, slash + 1) + uwb_calib_file;
+        }
+    }
 
     // 新键缺失时回退到旧的 range_std，保证旧配置可复现。
     uwb_range_sigma = config["uwb_range_sigma"].as<double>(range_std[0] > 0.0 ? range_std[0] : 0.5);
@@ -152,12 +161,42 @@ bool ParamLoader::load(const std::string &filename) {
     uwb_bias_p_ss_max = config["uwb_bias_p_ss_max"].as<double>(1.0e-4);
     uwb_calib_gate = config["uwb_calib_gate"].as<int>(0);
 
+    uwb_geom_weak_enable = config["uwb_geom_weak_enable"].as<bool>(false);
+    uwb_geom_weak_eig_ratio = config["uwb_geom_weak_eig_ratio"].as<double>(0.02);
+    uwb_geom_weak_dot_threshold = config["uwb_geom_weak_dot_threshold"].as<double>(0.95);
+    uwb_geom_weak_sigma_scale_l1 = config["uwb_geom_weak_sigma_scale_l1"].as<double>(1.25);
+    uwb_geom_weak_sigma_scale_l2 = config["uwb_geom_weak_sigma_scale_l2"].as<double>(1.25);
+    uwb_geom_weak_zero_bias_l1 = config["uwb_geom_weak_zero_bias_l1"].as<bool>(false);
+    uwb_geom_weak_zero_bias_l2 = config["uwb_geom_weak_zero_bias_l2"].as<bool>(false);
+    uwb_geom_weak_dp_weight_l1 = config["uwb_geom_weak_dp_weight_l1"].as<double>(0.5);
+    uwb_geom_weak_dp_weight_l2 = config["uwb_geom_weak_dp_weight_l2"].as<double>(0.0);
+    uwb_geom_dp_alpha_mode = config["uwb_geom_dp_alpha_mode"].as<std::string>("fixed");
+    uwb_geom_dp_alpha_min = config["uwb_geom_dp_alpha_min"].as<double>(0.0);
+    uwb_geom_dp_alpha_ratio_lo = config["uwb_geom_dp_alpha_ratio_lo"].as<double>(0.005);
+    uwb_geom_dp_alpha_ratio_hi = config["uwb_geom_dp_alpha_ratio_hi"].as<double>(0.05);
+    uwb_geom_dp_proj_threshold = config["uwb_geom_dp_proj_threshold"].as<double>(0.2);
+    uwb_geom_dp_proj_hyst_lo = config["uwb_geom_dp_proj_hyst_lo"].as<double>(
+        0.5 * uwb_geom_dp_proj_threshold);
+    uwb_geom_dp_proj_hyst_hi = config["uwb_geom_dp_proj_hyst_hi"].as<double>(
+        uwb_geom_dp_proj_threshold);
+    uwb_geom_dp_proj_window = config["uwb_geom_dp_proj_window"].as<double>(5.0);
+    if (uwb_geom_dp_proj_hyst_hi < uwb_geom_dp_proj_hyst_lo)
+    {
+        uwb_geom_dp_proj_hyst_hi = uwb_geom_dp_proj_hyst_lo;
+    }
+    uwb_geom_dp_proj_window = std::max(0.0, uwb_geom_dp_proj_window);
+
     uwb_obs_min_anchors = config["uwb_obs_min_anchors"].as<int>(3);
     uwb_obs_max_pos_sigma = config["uwb_obs_max_pos_sigma"].as<double>(1.0);
     uwb_obs_min_dpred_std = config["uwb_obs_min_dpred_std"].as<double>(2.0);
     uwb_obs_cond_max = config["uwb_obs_cond_max"].as<double>(100.0);
     uwb_obs_geom_frames = config["uwb_obs_geom_frames"].as<int>(8);
     uwb_obs_geom_max_gap = config["uwb_obs_geom_max_gap"].as<double>(0.5);
+    uwb_position_degradation_enable = config["uwb_position_degradation_enable"].as<bool>(false);
+    uwb_position_enter_normal_sec = config["uwb_position_enter_normal_sec"].as<double>(3.0);
+    uwb_position_exit_normal_sec = config["uwb_position_exit_normal_sec"].as<double>(1.0);
+    uwb_position_los_window_sec = std::max(
+        0.0, config["uwb_position_los_window_sec"].as<double>(5.0));
     uwb_max_links = config["uwb_max_links"].as<int>(32);
 
     uwb_debug_dir = config["uwb_debug_dir"].as<std::string>("");
@@ -199,6 +238,27 @@ bool ParamLoader::load(const std::string &filename) {
               << ", p_bb_max " << uwb_bias_p_bb_max
               << ", p_ss_max " << uwb_bias_p_ss_max
               << ", calib_gate " << uwb_calib_gate << ")" << std::endl;
+    std::cout << " -- uwb_position_degrad    : " << uwb_position_degradation_enable
+              << " (enter " << uwb_position_enter_normal_sec
+              << " s, exit " << uwb_position_exit_normal_sec
+              << " s, los_window " << uwb_position_los_window_sec << " s)" << std::endl;
+    std::cout << " -- uwb_geom_weak          : " << uwb_geom_weak_enable
+              << " (eig_ratio " << uwb_geom_weak_eig_ratio
+              << ", dot_thr " << uwb_geom_weak_dot_threshold
+              << ", L1 scale/zero_bias " << uwb_geom_weak_sigma_scale_l1
+              << "/" << uwb_geom_weak_zero_bias_l1
+              << ", L2 scale/zero_bias " << uwb_geom_weak_sigma_scale_l2
+              << "/" << uwb_geom_weak_zero_bias_l2
+              << ", dp_weight L1/L2 " << uwb_geom_weak_dp_weight_l1
+              << "/" << uwb_geom_weak_dp_weight_l2
+              << ", dp_alpha_mode " << uwb_geom_dp_alpha_mode
+              << " (min " << uwb_geom_dp_alpha_min
+              << ", ratio " << uwb_geom_dp_alpha_ratio_lo
+              << ".." << uwb_geom_dp_alpha_ratio_hi
+              << ", proj_tau " << uwb_geom_dp_proj_threshold
+              << ", proj_hyst " << uwb_geom_dp_proj_hyst_lo
+              << ".." << uwb_geom_dp_proj_hyst_hi
+              << ", proj_win " << uwb_geom_dp_proj_window << " s))" << std::endl;
     std::cout << " -- uwb_obs_gate           : min_anchors " << uwb_obs_min_anchors
               << ", max_pos_sigma " << uwb_obs_max_pos_sigma
               << ", min_dpred_std " << uwb_obs_min_dpred_std

@@ -35,6 +35,31 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include/)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include/kfnav_gi/)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../public)
 
+# Optional fixed-lag factor-graph smoother linked against the source-built GTSAM.
+set(GTSAM_BUILD_DIR "/home/whysad/gtsam2.0/gtsam-build" CACHE PATH "GTSAM build tree")
+set(GTSAM_SRC_DIR "/home/whysad/gtsam2.0/gtsam-develop" CACHE PATH "GTSAM source tree")
+find_library(GTSAM_LIBRARY NAMES gtsam
+  PATHS "${GTSAM_BUILD_DIR}/gtsam" "${GTSAM_BUILD_DIR}/lib" NO_DEFAULT_PATH)
+if(GTSAM_LIBRARY)
+  add_executable(uwb_smoother_node
+    src/uwb_smoother/uwb_smoother_node.cpp)
+  target_include_directories(uwb_smoother_node PRIVATE
+    ${catkin_INCLUDE_DIRS}
+    ${GTSAM_SRC_DIR}
+    ${GTSAM_BUILD_DIR}
+    ${GTSAM_BUILD_DIR}/include
+    /usr/include/eigen3)
+  target_link_libraries(uwb_smoother_node
+    ${catkin_LIBRARIES} ${GTSAM_LIBRARY})
+  set_target_properties(uwb_smoother_node PROPERTIES
+    BUILD_RPATH "${GTSAM_BUILD_DIR}/gtsam;${GTSAM_BUILD_DIR}/lib;${GTSAM_BUILD_DIR}/gtsam/3rdparty/metis/libmetis;${GTSAM_BUILD_DIR}/gtsam/3rdparty/cephes"
+    INSTALL_RPATH "${GTSAM_BUILD_DIR}/gtsam;${GTSAM_BUILD_DIR}/lib;${GTSAM_BUILD_DIR}/gtsam/3rdparty/metis/libmetis;${GTSAM_BUILD_DIR}/gtsam/3rdparty/cephes")
+  install(TARGETS uwb_smoother_node
+    RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+else()
+  message(WARNING "libgtsam not found under ${GTSAM_BUILD_DIR}; uwb_smoother_node disabled")
+endif()
+
 install(DIRECTORY launch
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )

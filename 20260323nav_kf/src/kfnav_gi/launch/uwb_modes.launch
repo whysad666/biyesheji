@@ -1,0 +1,30 @@
+<launch>
+  <!-- Three-way comparison: EKF only, FG + window-start prior (mode 0),
+       FG + weak-direction prior only (mode 1). -->
+  <arg name="config" default="$(find kfnav_gi)/config/gi_config_dp_confirm.yaml" />
+  <arg name="calib" default="$(find kfnav_gi)/config/calib_dp_ned.csv" />
+  <arg name="dump_root" default="/tmp/uwb_modes/" />
+
+  <node pkg="kfnav_gi" type="kfnav_gi_node" name="FIX2" output="screen">
+    <rosparam command="load" file="$(arg config)" />
+    <param name="param_file" value="$(arg config)" />
+    <param name="dump_root" value="$(arg dump_root)" />
+    <param name="redirect_from_file" value="0" />
+  </node>
+
+  <node pkg="kfnav_gi" type="uwb_smoother_node" name="sm_mode0" output="screen">
+    <rosparam command="load" file="$(find kfnav_gi)/config/uwb_smoother.yaml" />
+    <param name="calib_file" value="$(arg calib)" />
+    <param name="prior_mode" value="0" />
+    <param name="out_topic" value="/smoothed_mode0" />
+    <param name="output_csv" value="/tmp/uwb_modes/mode0.csv" />
+  </node>
+
+  <node pkg="kfnav_gi" type="uwb_smoother_node" name="sm_mode1" output="screen">
+    <rosparam command="load" file="$(find kfnav_gi)/config/uwb_smoother.yaml" />
+    <param name="calib_file" value="$(arg calib)" />
+    <param name="prior_mode" value="1" />
+    <param name="out_topic" value="/smoothed_mode1" />
+    <param name="output_csv" value="/tmp/uwb_modes/mode1.csv" />
+  </node>
+</launch>

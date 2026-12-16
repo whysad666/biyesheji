@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="kfnav_gi" type="uwb_smoother_node" name="uwb_smoother" output="screen">
+    <rosparam command="load" file="$(find kfnav_gi)/config/uwb_smoother.yaml"/>
+  </node>
+</launch>

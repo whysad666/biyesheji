@@ -26,7 +26,7 @@ bool UwbDebugLogger::open(const std::string &dir, const std::string &prefix) {
 
     range_ << "t_ns,self_id,anchor_id,range_raw,d_pred,d_corr,b_total,s_total,tau,v_r,elev,"
               "residual,gate,gamma,accepted,reason,pos_sigma_h,"
-              "consistency_weight,consistency_reason\n";
+              "consistency_weight,consistency_reason,valid_anchor_count,position_mode,geom_ratio\n";
     bias_ << "t_ns,anchor_id,b_init,delta_b,b_total,s_cal,delta_s,s_total,"
               "P_bb,P_ss,observable_b,observable_s\n";
     init_ << "self_id,anchor_id,b_init,tau_init,sigma_b,sigma_tau,s_cal,k_cal,"

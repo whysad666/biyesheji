@@ -70,7 +70,7 @@ public:
     void callback_range(std::vector<double> data);
     auto waitRANGE() -> RANGE;
 
-    void publishNavState(const NavState &nav_state);
+    void publishNavState(const NavState &nav_state, const Eigen::Vector3d &pos_sigma);
     void dispVector(std::string title, const Eigen::Vector3d &vec);
     void dispNavState(std::string title, const NavState &nav_state);
 
@@ -125,6 +125,7 @@ private:
     //range
     SemaDeque<RANGE> range_buf;
     ros::Subscriber range_sub;
+    ros::Publisher filtered_range_pub_;
 
     // Phase 2 UWB compensation
     UwbPvaHistory uwb_pva_history_;
@@ -154,6 +155,23 @@ private:
     int obs_geom_streak_ = 0;
     int64_t obs_geom_last_ns_ = 0;
     bool obs_prev_gnss_ok_ = false;
+    // δp 可观测子空间投影：窗口化 LOS 统计 + 特征方向滞回，避免单帧跳变。
+    struct DpLosSnapshot {
+        int64_t t_ns = 0;
+        std::vector<Eigen::Vector3d> los;
+    };
+    std::deque<DpLosSnapshot> dp_los_window_;
+    struct PositionLosSample {
+        int64_t t_ns = 0;
+        int anchor_id = -1;
+        Eigen::Vector3d los = Eigen::Vector3d::Zero();
+    };
+    std::deque<PositionLosSample> position_los_window_;
+    int position_mode_state_ = 0;
+    int64_t position_good_start_ns_ = 0;
+    int64_t position_bad_start_ns_ = 0;
+    bool dp_proj_initialized_ = false;
+    bool dp_proj_keep_[3] = {false, false, false};
     void finishDynamicInit();
     
 

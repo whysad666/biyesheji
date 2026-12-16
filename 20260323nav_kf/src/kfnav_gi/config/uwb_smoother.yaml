@@ -1,0 +1,43 @@
+# Fixed-lag factor-graph smoother on top of the delta-p compensated EKF.
+nav_topic: /gi_nav
+imu_topic: /zh_origin
+range_topic: /range
+out_topic: /kfnav_gi/smoothed
+self_id: 156
+# Range calibration CSV with anchor_id,b_init,dp_n,dp_e,dp_d (same table as EKF).
+calib_file: /home/whysad/实验数据处理/nav_ekf_dis-main/20260323nav_kf/src/kfnav_gi/config/calib_dp_ned.csv
+# Window / node rate.
+window: 60.0          # s, fixed-lag length
+node_dt: 0.2          # s, graph node spacing (5 Hz)
+solve_period: 1.0     # s, wall-clock re-solve period
+publish_lag: 20.0     # s, 0 = current (filtering); 10-20 s = fixed-lag smoothing
+# Factor noise.
+sig_range: 5.0
+imu_acc_sig: 0.1
+imu_gyr_sig: 0.01
+# EKF state-hold prior.
+# prior_mode: 0 = window-start prior only; 1 = weak-direction EKF prior only;
+#             2 = legacy EKF-shaped prior at every node.
+prior_mode: 1
+bias_fix: true        # keep bias at the EKF estimate; false to let it adjust
+sig_acc_bias0: 0.02
+sig_gyr_bias0: 0.002
+sig_pos0: 10.0
+sig_rot0_deg: 3.0
+sig_vel0: 1.0
+# Nullspace-shaped position prior toward the EKF trajectory.
+null_prior: true
+null_sigma: 2.0       # m, weak (unobservable) directions
+obs_sigma: 50.0       # m, observable directions
+null_ratio: 0.2
+null_window: 10.0     # s, LOS information window
+ekf_sigma_scale: 5.0  # observable-direction prior = clamp(k*EKF sigma, ...)
+min_prior_sigma: 0.5
+verbose: true
+# Optional: project range-factor dp onto observable LOS subspace (match EKF projection).
+dp_proj_enable: false
+dp_proj_threshold: 0.2
+dp_proj_window: 5.0
+filtered_range_topic: /uwb/filtered_range
+range_input_is_filtered: true
+output_csv: /tmp/uwb_long_hyst_1797342957/mode1.csv

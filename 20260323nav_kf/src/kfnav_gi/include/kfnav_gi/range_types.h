@@ -53,6 +53,9 @@ struct RangeUpdateOptions {
     // 姿态解耦：测距更新只修正位置/速度，不通过 P 的交叉项修正姿态。
     // 近共址锚点几何下可避免测距偏差污染航向。
     bool decouple_attitude = false;
+
+    // 弱几何时暂停通过测距更新 IMU 零偏（零空间容易污染 bg/ba）。
+    bool zero_bias = false;
 };
 
 /**
@@ -99,6 +102,7 @@ struct RangeBatchItem {
 struct RangeBatchOptions {
     Eigen::Vector3d lever_arm_body = Eigen::Vector3d::Zero();
     bool decouple_attitude = false;
+    bool zero_bias = false;
     bool project_observable = false;
     Eigen::Matrix3d P_obs = Eigen::Matrix3d::Identity();
 

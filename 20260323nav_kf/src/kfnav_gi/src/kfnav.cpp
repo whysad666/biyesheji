@@ -6,6 +6,7 @@
 #include <range_measurement_model.h>
 #include <cmath>
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <numeric>
 #include <limits>
@@ -158,6 +159,8 @@ KfNav::KfNav()
             pload->range_topic, 100,
             [this](const std_msgs::Float64MultiArray::ConstPtr &msg)
             { callback_range(msg->data); });
+        filtered_range_pub_ = nh_.advertise<std_msgs::Float64MultiArray>(
+            "/uwb/filtered_range", 500);
 
         if (pload->is_mag_yaw_using)
         {
@@ -957,7 +960,7 @@ void KfNav::gnss_ins_thread()
 
             if (gi_kf.timestamp() > ca_end_time)
             {
-                publishNavState(gistate);
+                publishNavState(gistate, gi_kf.getPositionSigmaNed());
             }
             writeNavResult(update_cnt, predict_cnt, gistate, gnss, gi_kf.getCovariance(), rms_norm_omega);
         }
@@ -1105,6 +1108,9 @@ void KfNav::gnss_ins_thread()
             //   不满足时冻结 δb/δs 状态，并在估计器内冻结 P 的增长（可配置）。
             bool observable_b = false;
             bool observable_s = false;
+            int geom_level = 0;
+            int geom_los = 0;
+            double geom_ratio = 0.0;
             {
                 const Eigen::Vector3d pos_sigma_pre = gi_kf.getPositionSigmaNed();
                 const double pos_sigma_h = std::sqrt(pos_sigma_pre(0) * pos_sigma_pre(0) +
@@ -1195,6 +1201,410 @@ void KfNav::gnss_ins_thread()
                 observable_s = observable_b && pload->uwb_online_scale_enable;
             }
 
+            // 弱几何检测：J = Σ u_i u_iᵀ，特征值 λ_min/λ_max 过小或有效 LOS<=1
+            // 时进入弱几何模式。弱几何下放大 UWB 的 R、关闭自适应放宽门限、
+            // 屏蔽测距对 IMU 零偏的更新，并暂停在线 b/s 更新。
+            const bool dp_proj_requested = (pload->uwb_geom_dp_alpha_mode == "projection");
+            // Position update mode: 0=initial/disabled fallback,
+            // 1=conservative/projected, 2=normal.  Candidate mode 0
+            // intentionally falls back to mode 1 to avoid inertial drift
+            // during weak LOS periods.
+            // This is deliberately separate from bias/scale observability.
+            int position_mode = 2;
+            Eigen::Matrix3d geom_dp_proj = Eigen::Matrix3d::Identity();
+            Eigen::Matrix3d position_Jwin = Eigen::Matrix3d::Zero();
+            int geom_dp_keep_mask = 7;
+            double geom_dp_eig_ratios[3] = {1.0, 1.0, 1.0};
+            Eigen::Vector3d geom_pdp1 = Eigen::Vector3d::Zero();
+            Eigen::Vector3d geom_pdp4 = Eigen::Vector3d::Zero();
+            double geom_pdp1_frac = 0.0;
+            double geom_pdp4_frac = 0.0;
+            if (pload->uwb_geom_weak_enable || dp_proj_requested)
+            {
+                Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
+                std::vector<Eigen::Vector3d> los;
+                const PVA pva_geom = gi_kf.getPVA();
+                for (const auto &a : range.anchors)
+                {
+                    const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, a.tag);
+                    const double dmin = cal ? cal->d_min : pload->uwb_range_min;
+                    const double dmax = cal ? cal->d_max : pload->uwb_range_max;
+                    if (a.range < dmin || a.range > dmax) continue;
+                    if (skip_uncalibrated_link(cal)) continue;
+                    RangeModelResult m;
+                    if (!RangeMeasurementModel::predict(
+                            pva_geom, RangeMeasurementModel::normalizeAnchorBlh(a.position),
+                            pload->uwb_lever_arm, m)) continue;
+                    J += m.u_ned * m.u_ned.transpose();
+                    los.push_back(m.u_ned);
+                }
+                const int n_los = static_cast<int>(los.size());
+                geom_los = n_los;
+                if (n_los == 1)
+                {
+                    geom_ratio = 0.0;
+                    geom_level = 2;  // L2：单锚点，严重不足
+                }
+                else if (n_los == 2)
+                {
+                    const double dot = std::fabs(los[0].dot(los[1]));
+                    geom_ratio = (1.0 - dot) / (1.0 + dot + 1e-12);
+                    // L1：两条 LOS 接近同向（夹角小于约 18°）
+                    geom_level = (dot > pload->uwb_geom_weak_dot_threshold) ? 1 : 0;
+                }
+                else if (n_los >= 3)
+                {
+                    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(J);
+                    const Eigen::Vector3d ev = es.eigenvalues();
+                    geom_ratio = (ev(2) > 1e-12) ? ev(0) / ev(2) : 0.0;
+                    geom_level = (geom_ratio < pload->uwb_geom_weak_eig_ratio) ? 1 : 0;
+                }
+                if (dp_proj_requested)
+                {
+                    // 滑动窗口 LOS 统计：当前帧 + 过去 window 秒的 LOS，
+                    // 避免单帧锚点增减导致特征子空间跳变。
+                    const int64_t t_now_ns = (range.time_ns > 0)
+                        ? static_cast<int64_t>(range.time_ns)
+                        : static_cast<int64_t>(gi_kf.timestamp());
+                    const int64_t win_ns = static_cast<int64_t>(
+                        std::max(0.0, pload->uwb_geom_dp_proj_window) * 1e9);
+                    if (win_ns <= 0)
+                    {
+                        dp_los_window_.clear();
+                    }
+                    if (!dp_los_window_.empty())
+                    {
+                        if (win_ns > 0)
+                        {
+                            while (!dp_los_window_.empty() &&
+                                   t_now_ns > dp_los_window_.front().t_ns &&
+                                   t_now_ns - dp_los_window_.front().t_ns > win_ns)
+                            {
+                                dp_los_window_.pop_front();
+                            }
+                        }
+                    }
+                    if (!los.empty())
+                    {
+                        DpLosSnapshot snap;
+                        snap.t_ns = t_now_ns;
+                        snap.los = los;
+                        dp_los_window_.push_back(std::move(snap));
+                        while (dp_los_window_.size() > 200)
+                        {
+                            dp_los_window_.pop_front();
+                        }
+                    }
+                    Eigen::Matrix3d Jw = Eigen::Matrix3d::Zero();
+                    for (const auto &snap : dp_los_window_)
+                    {
+                        for (const auto &u : snap.los)
+                        {
+                            Jw += u * u.transpose();
+                        }
+                    }
+                    if (dp_los_window_.empty())
+                    {
+                        Jw = J;
+                    }
+                    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es_w(Jw);
+                    const Eigen::Vector3d evw = es_w.eigenvalues();
+                    const Eigen::Matrix3d Vw = es_w.eigenvectors();
+                    const double lmax = (evw.size() > 2) ? evw(2) : 0.0;
+                    if (lmax > 1e-12)
+                    {
+                        const double tau_lo = std::max(
+                            0.0, std::min(1.0, pload->uwb_geom_dp_proj_hyst_lo));
+                        const double tau_hi = std::max(
+                            tau_lo, std::min(1.0, pload->uwb_geom_dp_proj_hyst_hi));
+                        bool keep[3] = {false, false, false};
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const int src = 2 - k;
+                            const double ratio = evw(src) / lmax;
+                            geom_dp_eig_ratios[k] = ratio;
+                            if (!dp_proj_initialized_)
+                            {
+                                keep[k] = (ratio >= tau_hi);
+                            }
+                            else if (dp_proj_keep_[k])
+                            {
+                                keep[k] = (ratio >= tau_lo);
+                            }
+                            else
+                            {
+                                keep[k] = (ratio > tau_hi);
+                            }
+                        }
+                        keep[0] = true;  // λ_max 方向始终保留
+                        geom_dp_proj.setZero();
+                        geom_dp_keep_mask = 0;
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            const int src = 2 - k;
+                            if (keep[k])
+                            {
+                                geom_dp_proj += Vw.col(src) * Vw.col(src).transpose();
+                                geom_dp_keep_mask |= (1 << k);
+                            }
+                            dp_proj_keep_[k] = keep[k];
+                        }
+                        dp_proj_initialized_ = true;
+
+                        const RangeCalib *cal1 =
+                            range_calib_table_.find(pload->uwb_self_id, 1);
+                        const RangeCalib *cal4 =
+                            range_calib_table_.find(pload->uwb_self_id, 4);
+                        if (cal1 != nullptr)
+                        {
+                            const Eigen::Vector3d dp1(cal1->dp_n, cal1->dp_e, cal1->dp_d);
+                            geom_pdp1 = geom_dp_proj * dp1;
+                            geom_pdp1_frac = (dp1.norm() > 1e-9)
+                                ? geom_pdp1.norm() / dp1.norm() : 0.0;
+                        }
+                        if (cal4 != nullptr)
+                        {
+                            const Eigen::Vector3d dp4(cal4->dp_n, cal4->dp_e, cal4->dp_d);
+                            geom_pdp4 = geom_dp_proj * dp4;
+                            geom_pdp4_frac = (dp4.norm() > 1e-9)
+                                ? geom_pdp4.norm() / dp4.norm() : 0.0;
+                        }
+                    }
+                }
+            }
+            // Range messages often contain one link per message. Use a short
+            // LOS window to collect unique links, but always keep the newest
+            // LOS for each anchor. This window also defines the weak-geometry
+            // level used by sigma/observability protection below.
+            if (pload->uwb_position_degradation_enable) {
+                const int64_t t_now_ns = range.time_ns > 0
+                    ? static_cast<int64_t>(range.time_ns)
+                    : static_cast<int64_t>(gi_kf.timestamp());
+                const int64_t win_ns = static_cast<int64_t>(
+                    std::max(0.0, pload->uwb_position_los_window_sec) * 1e9);
+                if (win_ns <= 0) {
+                    position_los_window_.clear();
+                } else {
+                    while (!position_los_window_.empty() &&
+                           t_now_ns > position_los_window_.front().t_ns &&
+                           t_now_ns - position_los_window_.front().t_ns > win_ns) {
+                        position_los_window_.pop_front();
+                    }
+                }
+                for (const auto &a : range.anchors) {
+                    const RangeCalib *cal = range_calib_table_.find(pload->uwb_self_id, a.tag);
+                    const double dmin = cal ? cal->d_min : pload->uwb_range_min;
+                    const double dmax = cal ? cal->d_max : pload->uwb_range_max;
+                    if (a.range < dmin || a.range > dmax || skip_uncalibrated_link(cal)) continue;
+                    RangeModelResult m;
+                    if (RangeMeasurementModel::predict(
+                            gi_kf.getPVA(), RangeMeasurementModel::normalizeAnchorBlh(a.position),
+                            pload->uwb_lever_arm, m)) {
+                        position_los_window_.push_back({t_now_ns, a.tag, m.u_ned});
+                    }
+                }
+                if (win_ns > 0) {
+                    while (!position_los_window_.empty() &&
+                           t_now_ns > position_los_window_.front().t_ns &&
+                           t_now_ns - position_los_window_.front().t_ns > win_ns) {
+                        position_los_window_.pop_front();
+                    }
+                }
+                std::vector<std::pair<int, Eigen::Vector3d>> latest;
+                for (const auto &entry : position_los_window_) {
+                    bool found = false;
+                    for (auto &old : latest) {
+                        if (old.first == entry.anchor_id) {
+                            old.second = entry.los;  // keep newest sample
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) latest.emplace_back(entry.anchor_id, entry.los);
+                }
+                geom_los = static_cast<int>(latest.size());
+                position_Jwin.setZero();
+                for (const auto &entry : latest) {
+                    position_Jwin += entry.second * entry.second.transpose();
+                }
+                geom_ratio = 0.0;
+                geom_level = 0;
+                if (geom_los == 1) {
+                    geom_level = 2;  // single LOS
+                } else if (geom_los == 2) {
+                    const double dot = std::fabs(latest[0].second.dot(latest[1].second));
+                    geom_ratio = (1.0 - dot) / (1.0 + dot + 1e-12);
+                    geom_level = (dot > pload->uwb_geom_weak_dot_threshold) ? 1 : 0;
+                } else if (geom_los >= 3) {
+                    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> ew(position_Jwin);
+                    const Eigen::Vector3d ev = ew.eigenvalues();
+                    geom_ratio = ev(2) > 1e-12 ? ev(0) / ev(2) : 0.0;
+                    geom_level = (geom_ratio < pload->uwb_geom_weak_eig_ratio) ? 1 : 0;
+                }
+            }
+            if (geom_level > 0) {
+                observable_b = false;
+                observable_s = false;
+            }
+            // A single accepted LOS cannot constrain a 2-D horizontal position.
+            // With two non-collinear LOS, retain only the observed subspace and
+            // use a larger range sigma. Three or more well-conditioned LOS use
+            // the normal update. The mode is based on links passing the same
+            // range/calibration screening as the update path.
+            if (!pload->uwb_position_degradation_enable) {
+                position_mode = 2;
+            } else {
+                int candidate_mode = 2;
+                if (geom_los < 2) {
+                    candidate_mode = 0;
+                } else if (geom_los == 2) {
+                    candidate_mode = (geom_ratio > 0.0) ? 1 : 0;
+                } else if (geom_ratio < pload->uwb_geom_weak_eig_ratio) {
+                    candidate_mode = (geom_ratio > 1.0 / pload->uwb_obs_cond_max) ? 1 : 0;
+                }
+                const int64_t t_mode_ns = range.time_ns > 0
+                    ? static_cast<int64_t>(range.time_ns)
+                    : static_cast<int64_t>(gi_kf.timestamp());
+                const int64_t enter_ns = static_cast<int64_t>(
+                    std::max(0.0, pload->uwb_position_enter_normal_sec) * 1e9);
+                const int64_t exit_ns = static_cast<int64_t>(
+                    std::max(0.0, pload->uwb_position_exit_normal_sec) * 1e9);
+                if (candidate_mode == 0) {
+                    // Keep a weak projected update during short link losses.
+                    // Full disabling caused inertial drift in the long replay.
+                    position_good_start_ns_ = 0;
+                    if (position_mode_state_ == 2) {
+                        if (position_bad_start_ns_ == 0) position_bad_start_ns_ = t_mode_ns;
+                        if (exit_ns == 0 || t_mode_ns - position_bad_start_ns_ >= exit_ns) {
+                            position_mode_state_ = 1;
+                            position_bad_start_ns_ = 0;
+                        }
+                    } else {
+                        position_bad_start_ns_ = 0;
+                        position_mode_state_ = 1;
+                    }
+                } else if (candidate_mode == 1) {
+                    position_good_start_ns_ = 0;
+                    if (position_mode_state_ == 2) {
+                        if (position_bad_start_ns_ == 0) position_bad_start_ns_ = t_mode_ns;
+                        if (exit_ns == 0 || t_mode_ns - position_bad_start_ns_ >= exit_ns) {
+                            position_mode_state_ = 1;
+                            position_bad_start_ns_ = 0;
+                        }
+                    } else {
+                        position_bad_start_ns_ = 0;
+                        position_mode_state_ = 1;
+                    }
+                } else {
+                    position_bad_start_ns_ = 0;
+                    if (position_mode_state_ == 2) {
+                        position_good_start_ns_ = 0;
+                        position_mode_state_ = 2;
+                    } else {
+                        if (position_good_start_ns_ == 0) position_good_start_ns_ = t_mode_ns;
+                        if (enter_ns == 0 || t_mode_ns - position_good_start_ns_ >= enter_ns) {
+                            position_mode_state_ = 2;
+                            position_good_start_ns_ = 0;
+                        } else if (position_mode_state_ == 0) {
+                            position_mode_state_ = 1;
+                        }
+                    }
+                }
+                position_mode = position_mode_state_;
+            }
+            if (position_mode == 1 && !dp_proj_requested) {
+                // Build the observed LOS projector for the conservative mode
+                // from the same windowed LOS statistics used for mode decision.
+                Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> esp(position_Jwin);
+                const Eigen::Vector3d evp = esp.eigenvalues();
+                const double lpmax = evp(2);
+                if (lpmax > 1e-12) {
+                    geom_dp_proj.setZero();
+                    geom_dp_keep_mask = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        if (evp(k) >= 0.1 * lpmax) {
+                            geom_dp_proj += esp.eigenvectors().col(k) * esp.eigenvectors().col(k).transpose();
+                            geom_dp_keep_mask |= (1 << (2 - k));
+                        }
+                    }
+                }
+            }
+            if (position_mode == 0) {
+                ROS_WARN_STREAM_THROTTLE(2.0, "UWB position update disabled: valid_los="
+                                         << geom_los << " ratio=" << geom_ratio);
+            }
+            const bool geom_weak = geom_level > 0;
+            double geom_sigma_scale = 1.0;
+            bool geom_zero_bias = false;
+            double geom_dp_weight = 1.0;
+            if (geom_level == 1)
+            {
+                geom_sigma_scale = pload->uwb_geom_weak_sigma_scale_l1;
+                geom_zero_bias = pload->uwb_geom_weak_zero_bias_l1;
+            }
+            else if (geom_level == 2)
+            {
+                geom_sigma_scale = pload->uwb_geom_weak_sigma_scale_l2;
+                geom_zero_bias = pload->uwb_geom_weak_zero_bias_l2;
+            }
+            if (dp_proj_requested || position_mode == 1)
+            {
+                // 投影模式：修正方向由 P_obs 决定，不再使用标量权重。
+                geom_dp_weight = 1.0;
+            }
+            else if (pload->uwb_geom_dp_alpha_mode == "continuous")
+            {
+                if (geom_los <= 1)
+                {
+                    geom_dp_weight = pload->uwb_geom_dp_alpha_min;
+                }
+                else
+                {
+                    const double lo = pload->uwb_geom_dp_alpha_ratio_lo;
+                    const double hi = std::max(lo + 1e-9, pload->uwb_geom_dp_alpha_ratio_hi);
+                    const double t = std::max(0.0, std::min(1.0, (geom_ratio - lo) / (hi - lo)));
+                    geom_dp_weight = pload->uwb_geom_dp_alpha_min +
+                                     (1.0 - pload->uwb_geom_dp_alpha_min) * t;
+                }
+            }
+            else if (geom_level == 1)
+            {
+                geom_dp_weight = pload->uwb_geom_weak_dp_weight_l1;
+            }
+            else if (geom_level == 2)
+            {
+                geom_dp_weight = pload->uwb_geom_weak_dp_weight_l2;
+            }
+            geom_dp_weight = std::max(0.0, std::min(1.0, geom_dp_weight));
+            if (position_mode == 1)
+                geom_sigma_scale = std::max(geom_sigma_scale, 2.0);
+            if (geom_weak)
+            {
+                ROS_INFO_STREAM_THROTTLE(1.0, "UWB weak geometry: level=" << geom_level
+                                        << " sigma_scale=" << geom_sigma_scale
+                                        << " zero_bias=" << geom_zero_bias
+                                        << " ratio=" << geom_ratio
+                                        << " dp_weight=" << geom_dp_weight
+                                        << " proj_keep=" << geom_dp_keep_mask
+                                        << " eig_ratios=" << geom_dp_eig_ratios[0]
+                                        << "," << geom_dp_eig_ratios[1]
+                                        << "," << geom_dp_eig_ratios[2]
+                                        << " pdp1=" << geom_pdp1.transpose()
+                                        << " pdp4=" << geom_pdp4.transpose()
+                                        << " pdp1_f=" << geom_pdp1_frac
+                                        << " pdp4_f=" << geom_pdp4_frac);
+            }
+            else if (dp_proj_requested && geom_dp_keep_mask != 7)
+            {
+                ROS_INFO_STREAM_THROTTLE(1.0, "UWB dp projection: keep=" << geom_dp_keep_mask
+                                        << " eig_ratios=" << geom_dp_eig_ratios[0]
+                                        << "," << geom_dp_eig_ratios[1]
+                                        << "," << geom_dp_eig_ratios[2]
+                                        << " pdp1_f=" << geom_pdp1_frac
+                                        << " pdp4_f=" << geom_pdp4_frac);
+            }
+            const double range_sigma_use = (position_mode == 0)
+                ? 1.0e6 : pload->uwb_range_sigma * geom_sigma_scale;
             if (pload->uwb_batch_update && pload->uwb_comp_enable && !dynamic_init_active_)
             {
                 struct BatchCtx {
@@ -1313,7 +1723,14 @@ void KfNav::gnss_ins_thread()
                     {
                         const Eigen::Vector3d dp_ned(cal->dp_n, cal->dp_e, cal->dp_d);
                         const double s_dp = (s_used > 1e-6) ? s_used : 1.0;
-                        d_corr -= model_r.u_ned.dot(dp_ned) / s_dp;
+                        if (dp_proj_requested || position_mode == 1)
+                        {
+                            d_corr -= model_r.u_ned.dot(geom_dp_proj * dp_ned) / s_dp;
+                        }
+                        else
+                        {
+                            d_corr -= geom_dp_weight * model_r.u_ned.dot(dp_ned) / s_dp;
+                        }
                     }
 
                     RangeModelResult model_cur;
@@ -1369,10 +1786,14 @@ void KfNav::gnss_ins_thread()
                     c.item.anchor_id = anchor.tag;
                     c.item.range_corr = d_corr;
                     c.item.anchor_blh = anchor.position;
-                    c.item.sigma = pload->uwb_range_sigma;
+                    c.item.sigma = range_sigma_use;
                     c.item.pre_weight = c.consistency_weight;
                     c.item.gate = recovery_mode ? pload->uwb_gate_recovery_gate
                                                 : pload->uwb_range_gate;
+                    if (position_mode == 0 && !recovery_mode)
+                    {
+                        c.item.gate = 0.0;
+                    }
                     c.item.use_igg = pload->uwb_igg_enable;
                     c.item.igg_k0 = pload->uwb_igg_k0;
                     c.item.igg_k1 = pload->uwb_igg_k1;
@@ -1395,6 +1816,7 @@ void KfNav::gnss_ins_thread()
                 bopt.lever_arm_body = pload->uwb_lever_arm;
                 bopt.decouple_attitude = pload->uwb_decouple_attitude;
                 bopt.use_adaptive_gate = pload->uwb_gate_adaptive;
+                bopt.zero_bias = geom_zero_bias;
                 bopt.gate_nsigma = pload->uwb_gate_nsigma;
                 bopt.gate_max = pload->uwb_gate_max;
                 bopt.corr_rho = pload->uwb_range_corr_rho;
@@ -1478,11 +1900,41 @@ void KfNav::gnss_ins_thread()
                                                      c.pos_var_los, observable_b, observable_s);
                     }
 
+                    if (filtered_range_pub_) {
+                        std_msgs::Float64MultiArray fm;
+                        const double w = std::max(0.05, std::min(1.0, it.pre_weight));
+                        const double sigma_pub = it.sigma / std::sqrt(w);
+                        fm.data = {static_cast<double>(c.t_range_ns) * 1e-9,
+                                   static_cast<double>(c.anchor_id),
+                                   c.item.anchor_blh(0), c.item.anchor_blh(1),
+                                   c.item.anchor_blh(2),
+                                   c.d_corr, sigma_pub,
+                                   accepted ? 1.0 : 0.0,
+                                   static_cast<double>(position_mode),
+                                   c.consistency_pass ? it.residual : c.residual};
+                        Eigen::Vector3d dp_eff = Eigen::Vector3d::Zero();
+                        const RangeCalib *cal_p = range_calib_table_.find(
+                            pload->uwb_self_id, c.anchor_id);
+                        if (cal_p) {
+                            const Eigen::Vector3d dp_ned(
+                                cal_p->dp_n, cal_p->dp_e, cal_p->dp_d);
+                            const double s_dp = (c.s_used > 1e-6) ? c.s_used : 1.0;
+                            if (dp_proj_requested || position_mode == 1)
+                                dp_eff = (geom_dp_proj * dp_ned) / s_dp;
+                            else
+                                dp_eff = (geom_dp_weight * dp_ned) / s_dp;
+                        }
+                        fm.data.push_back(dp_eff(0));
+                        fm.data.push_back(dp_eff(1));
+                        fm.data.push_back(dp_eff(2));
+                        filtered_range_pub_.publish(fm);
+                    }
+
                     if (uwb_logger_ready_)
                     {
                         const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
                         std::vector<double> row;
-                        row.reserve(19);
+                        row.reserve(22);
                         row.push_back(static_cast<double>(c.t_range_ns));
                         row.push_back(static_cast<double>(pload->uwb_self_id));
                         row.push_back(static_cast<double>(c.anchor_id));
@@ -1503,6 +1955,9 @@ void KfNav::gnss_ins_thread()
                                                  pos_sigma(1) * pos_sigma(1)));
                         row.push_back(c.consistency_weight);
                         row.push_back(static_cast<double>(c.consistency_reason));
+                        row.push_back(static_cast<double>(geom_los));
+                        row.push_back(static_cast<double>(position_mode));
+                        row.push_back(geom_ratio);
                         uwb_logger_.logRange(row);
 
                         if (online)
@@ -1663,7 +2118,14 @@ void KfNav::gnss_ins_thread()
                 {
                     const Eigen::Vector3d dp_ned(cal->dp_n, cal->dp_e, cal->dp_d);
                     const double s_dp = (s_used > 1e-6) ? s_used : 1.0;
-                    d_corr -= model_r.u_ned.dot(dp_ned) / s_dp;
+                    if (dp_proj_requested || position_mode == 1)
+                    {
+                        d_corr -= model_r.u_ned.dot(geom_dp_proj * dp_ned) / s_dp;
+                    }
+                    else
+                    {
+                        d_corr -= geom_dp_weight * model_r.u_ned.dot(dp_ned) / s_dp;
+                    }
                 }
 
                 // 当前滤波历元的 d_pred：一致性检查与在线 δb 估计器共用。
@@ -1714,10 +2176,13 @@ void KfNav::gnss_ins_thread()
                 RangeUpdateOptions opt;
                 opt.lever_arm_body = pload->uwb_lever_arm;
                 opt.gate = pload->uwb_range_gate;
-                opt.sigma = pload->uwb_range_sigma;
+                if (position_mode == 0)
+                    opt.gate = 0.0;
+                opt.sigma = range_sigma_use;
                 opt.gate_nsigma = pload->uwb_gate_nsigma;
                 opt.gate_max = pload->uwb_gate_max;
                 opt.use_adaptive_gate = pload->uwb_gate_adaptive;
+                opt.zero_bias = geom_zero_bias;
                 opt.use_attitude_jacobian = pload->uwb_use_attitude_jacobian;
                 opt.use_igg = pload->uwb_igg_enable;
                 opt.igg_k0 = pload->uwb_igg_k0;
@@ -1741,7 +2206,7 @@ void KfNav::gnss_ins_thread()
                     dbg.range_corr = d_corr;
                     dbg.residual = residual_chk;
                     dbg.gate_used = pload->uwb_range_gate;
-                    dbg.sigma = pload->uwb_range_sigma;
+                    dbg.sigma = range_sigma_use;
                     dbg.gamma = 1.0;
                     dbg.accepted = false;
                     dbg.reject_reason = 10 + consistency_reason;
@@ -1802,6 +2267,33 @@ void KfNav::gnss_ins_thread()
                     }
                 }
 
+                // Publish the EKF's compensated and screened observation for
+                // the smoother. Layout: t, aid, anchor BLH, corrected range,
+                // sigma, accepted, position mode, residual, effective dp NED.
+                if (filtered_range_pub_) {
+                    std_msgs::Float64MultiArray fm;
+                    const double sigma_pub = (dbg.sigma > 0.0) ? dbg.sigma : range_sigma_use;
+                    fm.data = {static_cast<double>(t_range_ns) * 1e-9,
+                               static_cast<double>(anchor.tag),
+                               anchor.position(0), anchor.position(1), anchor.position(2),
+                               d_corr, sigma_pub,
+                               dbg.accepted ? 1.0 : 0.0,
+                               static_cast<double>(position_mode), dbg.residual};
+                    Eigen::Vector3d dp_eff = Eigen::Vector3d::Zero();
+                    if (cal) {
+                        const Eigen::Vector3d dp_ned(cal->dp_n, cal->dp_e, cal->dp_d);
+                        const double s_dp = (s_used > 1e-6) ? s_used : 1.0;
+                        if (dp_proj_requested || position_mode == 1)
+                            dp_eff = (geom_dp_proj * dp_ned) / s_dp;
+                        else
+                            dp_eff = (geom_dp_weight * dp_ned) / s_dp;
+                    }
+                    fm.data.push_back(dp_eff(0));
+                    fm.data.push_back(dp_eff(1));
+                    fm.data.push_back(dp_eff(2));
+                    filtered_range_pub_.publish(fm);
+                }
+
                 // Phase 5：导航更新后再更新 δb/δs，新值从下一帧开始生效，
                 // 避免同一帧既用它算 d_corr 又用它吸收自己的新息。
                 if (online && dbg.accepted && have_model_cur)
@@ -1816,7 +2308,7 @@ void KfNav::gnss_ins_thread()
                 {
                     const Eigen::Vector3d pos_sigma = gi_kf.getPositionSigmaNed();
                     std::vector<double> row;
-                    row.reserve(19);
+                    row.reserve(22);
                     row.push_back(static_cast<double>(t_range_ns));
                     row.push_back(static_cast<double>(pload->uwb_self_id));
                     row.push_back(static_cast<double>(anchor.tag));
@@ -1837,6 +2329,9 @@ void KfNav::gnss_ins_thread()
                                              pos_sigma(1) * pos_sigma(1)));
                     row.push_back(consistency_weight);
                     row.push_back(static_cast<double>(consistency_reason));
+                    row.push_back(static_cast<double>(geom_los));
+                    row.push_back(static_cast<double>(position_mode));
+                    row.push_back(geom_ratio);
                     uwb_logger_.logRange(row);
 
                     if (online)
@@ -1968,7 +2463,7 @@ void KfNav::gnss_ins_thread()
     }
 }
 
-void KfNav::publishNavState(const NavState &nav_state)
+void KfNav::publishNavState(const NavState &nav_state, const Eigen::Vector3d &pos_sigma)
 {
     std_msgs::Float64MultiArray navstate_msg;
     navstate_msg.data.clear();
@@ -1986,6 +2481,20 @@ void KfNav::publishNavState(const NavState &nav_state)
     navstate_msg.data.push_back(nav_state.pos[0] * R2D);
     navstate_msg.data.push_back(nav_state.pos[1] * R2D);
     navstate_msg.data.push_back(nav_state.pos[2]);
+    // Appended for the optional factor-graph smoother. Existing consumers can
+    // keep reading the first 12 fields. Biases are raw SI units, sigma is NED.
+    for (int i = 0; i < 3; ++i)
+    {
+        navstate_msg.data.push_back(nav_state.imuerror.gyrbias[i]);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        navstate_msg.data.push_back(nav_state.imuerror.accbias[i]);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        navstate_msg.data.push_back(pos_sigma[i]);
+    }
     gi_pub.publish(navstate_msg);
 }
 

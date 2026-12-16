@@ -1,0 +1,3 @@
+fg_batch
+*.o
+__pycache__/
